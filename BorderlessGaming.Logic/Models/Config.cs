@@ -1,101 +1,115 @@
-﻿using System;
+// Copyright (c) AndrewMD5; Modified in 2026 by EmikoTabaka — Borderless Gaming Modern (.NET 8 x64 fork) — Licensed under GNU GPLv2.
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Windows.Forms;
-using BorderlessGaming.Logic.Core;
 using BorderlessGaming.Logic.System;
 using BorderlessGaming.Logic.Windows;
-using CommandLine;
-using ProtoBuf;
+using System.Text.Json.Serialization;
 
 
 namespace BorderlessGaming.Logic.Models
 {
-    [ProtoContract]
     public class Config
     {
+        public const int CurrentSchemaVersion = 1;
+
+        public static readonly object SyncRoot = new object();
+
         public static Config Instance { get; set; }
 
+        [JsonPropertyName("schemaVersion")]
+        public int SchemaVersion { get; set; } = CurrentSchemaVersion;
+
+        [JsonIgnore]
         public StartupOptions StartupOptions { get; set; } = new StartupOptions();
 
-        [ProtoMember(1)]
         public List<Favorite> Favorites { get; set; } = new List<Favorite>();
 
-        [ProtoMember(2)]
         public List<HiddenProcess> HiddenProcesses { get; set; } = new List<HiddenProcess>();
 
-        [ProtoMember(3)]
         public AppSettings AppSettings { get; set; } = new AppSettings();
 
         public static void Load()
         {
-
-            if (!File.Exists(AppEnvironment.ConfigPath))
+            lock (SyncRoot)
             {
-                Security.SaveConfig(new Config());
+                Instance = Security.LoadConfigFile();
+                Instance.StartupOptions = StartupOptions.Parse(Environment.GetCommandLineArgs());
             }
-            Instance = Security.LoadConfigFile();
-            Parser.Default.ParseArguments(Environment.GetCommandLineArgs(), Instance.StartupOptions);
         }
 
         public static void Save()
         {
-            Security.SaveConfig(Instance);
-        }
-
-        public bool CanAddFavorite(string item)
-        {
-            return !Favorites.Any(fav => fav.SearchText.Equals(item));
-        }
-
-        public void AddFavorite(Favorite favorite, Action callback)
-        {
-            if (!Favorites.Any(fav => fav.SearchText.Equals(favorite.SearchText)))
+            lock (SyncRoot)
             {
-                Favorites.Add(favorite);
-                callback();
-                Save();
-            }
-        }
-        
-
-        public void RemoveFavorite(Favorite favorite, Action callback)
-        {
-            if (Favorites.Any(fav => fav.SearchText.Equals(favorite.SearchText)))
-            {
-                Favorites.Remove(Favorites.FirstOrDefault(fav => fav.SearchText.Equals(favorite.SearchText)));
-                callback();
-                Save();
+                Security.SaveConfig(Instance);
             }
         }
 
         public void ExcludeProcess(string processName)
         {
-            if (!IsHidden(processName) && !string.IsNullOrWhiteSpace(processName))
+            ExcludeProcess(processName, persist: true);
+        }
+
+        public void ExcludeProcess(string processName, bool persist)
+        {
+            if (string.IsNullOrWhiteSpace(processName))
             {
-                HiddenProcesses.Add(new HiddenProcess
+                return;
+            }
+
+            string normalized = processName.Trim();
+            lock (SyncRoot)
+            {
+                if (!IsHidden(normalized))
                 {
-                    Name = processName
-                });
-                Save();
+                    HiddenProcesses.Add(new HiddenProcess
+                    {
+                        Name = normalized
+                    });
+                    if (persist)
+                    {
+                        Save();
+                    }
+                }
             }
         }
 
         public void ResetHiddenProcesses()
         {
-            HiddenProcesses = new List<HiddenProcess>();
-            Save();
+            lock (SyncRoot)
+            {
+                HiddenProcesses = new List<HiddenProcess>();
+                Save();
+            }
         }
+
         public bool IsHidden(Process process)
         {
-            return IsHidden(process.ProcessName);
+            return process != null && IsHidden(process.ProcessName);
         }
 
         public bool IsHidden(string processName)
         {
-            return HiddenProcess.AlwaysHiddenProcesses.Any(process => process.Equals(processName.ToLower())) || HiddenProcesses.Any(process => process.Name.Equals(processName.ToLower()));
+            if (string.IsNullOrWhiteSpace(processName))
+            {
+                return false;
+            }
+
+            string normalized = processName.Trim();
+            if (HiddenProcess.AlwaysHiddenProcesses.Any(process =>
+                string.Equals(process?.Trim(), normalized, StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
+            lock (SyncRoot)
+            {
+                return HiddenProcesses.Any(process =>
+                    string.Equals(process?.Name?.Trim(), normalized, StringComparison.OrdinalIgnoreCase));
+            }
         }
       
     }

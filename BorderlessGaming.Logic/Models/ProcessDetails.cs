@@ -1,4 +1,5 @@
-﻿using System;
+﻿// Copyright (c) AndrewMD5; Modified in 2026 by EmikoTabaka — Borderless Gaming Modern (.NET 8 x64 fork) — Licensed under GNU GPLv2.
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
@@ -8,16 +9,21 @@ using BorderlessGaming.Logic.Windows;
 
 namespace BorderlessGaming.Logic.Models
 {
-    public class ProcessDetails
+    public class ProcessDetails : IDisposable
     {
         //public string WindowClass = ""; // note: this isn't used, currently
         private IntPtr _windowHandle = IntPtr.Zero;
+        private string _cachedBinaryName;
+        private readonly int _cachedProcessId;
+        private volatile bool _disposed;
 
         public string DescriptionOverride = "";
         public bool MadeBorderless = false;
         public int MadeBorderlessAttempts = 0;
         public bool Manageable = false;
         public bool NoAccess;
+        public bool AccessDenied;
+        public bool HasSavedOriginalState;
         public Rectangle OriginalLocation = new Rectangle();
         public WindowStyleFlags OriginalStyleFlagsExtended = 0;
         public WindowStyleFlags OriginalStyleFlagsStandard = 0;
@@ -27,25 +33,41 @@ namespace BorderlessGaming.Logic.Models
         public ProcessDetails(Process p, IntPtr hWnd)
         {
             Proc = p;
+            try
+            {
+                _cachedProcessId = p?.Id ?? 0;
+            }
+            catch
+            {
+                _cachedProcessId = 0;
+            }
 
-            WindowHandle = hWnd;
-            WindowTitle = Native.GetWindowTitle(WindowHandle);
-          //  GetWindowTitle();
+            try
+            {
+                _cachedBinaryName = p?.ProcessName;
+            }
+            catch
+            {
+                // Ignored
+            }
 
-            //this.WindowClass = WindowsAPI.Native.GetWindowClassName(this.WindowHandle); // note: this isn't used, currently
+            _windowHandle = hWnd;
+            WindowTitle = hWnd != IntPtr.Zero ? Native.GetWindowTitle(hWnd) : string.Empty;
         }
 
-        private async void GetWindowTitle()
-        {
-           await TaskUtilities.StartTaskAndWait(() => { WindowTitle = Native.GetWindowTitle(WindowHandle); },
-                Config.Instance.AppSettings.SlowWindowDetection ? 10 : 2);
-        }
+        internal int ProcessId => _cachedProcessId;
+        internal IntPtr CachedWindowHandle => _windowHandle;
 
-        // Automatically detects changes to the window handle
+        // Automatically detects changes to the window handle without blocking the UI thread
         public IntPtr WindowHandle
         {
             get
             {
+                if (_disposed)
+                {
+                    return IntPtr.Zero;
+                }
+
                 try
                 {
                     if (ProcessHasExited)
@@ -53,16 +75,18 @@ namespace BorderlessGaming.Logic.Models
                         return IntPtr.Zero;
                     }
 
-                    if (!Native.IsWindow(_windowHandle))
+                    IntPtr current = _windowHandle;
+                    if (!Native.IsWindow(current))
                     {
-                        _windowHandle = Native.GetMainWindowForProcess(Proc).GetAwaiter().GetResult();
+                        current = Native.GetMainWindowForProcessFast(Proc, _cachedProcessId);
+                        _windowHandle = current;
                     }
+                    return current;
                 }
                 catch
                 {
+                    return _windowHandle;
                 }
-
-                return _windowHandle;
             }
             set => _windowHandle = value;
         }
@@ -71,11 +95,16 @@ namespace BorderlessGaming.Logic.Models
         {
             get
             {
+                if (_disposed)
+                {
+                    return true;
+                }
+
                 try
                 {
                     if (NoAccess)
                     {
-                        return false;
+                        return CheckNoAccessProcessExited();
                     }
 
                     if (Proc != null)
@@ -83,11 +112,15 @@ namespace BorderlessGaming.Logic.Models
                         return Proc.HasExited;
                     }
                 }
-                catch (Win32Exception)
+                catch (Win32Exception ex)
                 {
                     NoAccess = true;
+                    if (Uac.IsAccessDeniedException(ex))
+                    {
+                        AccessDenied = true;
+                    }
 
-                    return false; // Access is denied
+                    return CheckNoAccessProcessExited();
                 }
                 catch
                 {
@@ -97,20 +130,48 @@ namespace BorderlessGaming.Logic.Models
             }
         }
 
+        private bool CheckNoAccessProcessExited()
+        {
+            if (Uac.TryHasProcessExited(_cachedProcessId, out bool exited))
+            {
+                return exited;
+            }
+
+            // If even limited process query is denied (e.g. protected process),
+            // detect exit when its tracked HWND is no longer valid.
+            IntPtr hWnd = _windowHandle;
+            if (hWnd != IntPtr.Zero && !Native.IsWindow(hWnd))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
         public string BinaryName
         {
             get
             {
+                if (!string.IsNullOrEmpty(_cachedBinaryName))
+                {
+                    return _cachedBinaryName;
+                }
+
                 try
                 {
-                    return NoAccess ? "<error>" : Proc.ProcessName;
+                    string name = Proc?.ProcessName;
+                    if (!string.IsNullOrWhiteSpace(name))
+                    {
+                        _cachedBinaryName = name;
+                        return name;
+                    }
                 }
                 catch
                 {
-                    NoAccess = true;
+                    // Ignored
                 }
 
-                return "<error>";
+                return _cachedBinaryName ?? "<error>";
             }
         }
 
@@ -121,14 +182,27 @@ namespace BorderlessGaming.Logic.Models
         // Detect whether or not the window needs border changes
         public async Task<bool> WindowHasTargetableStyles()
         {
-            var targetable = false;
-            await TaskUtilities.StartTaskAndWait(() =>
-             {
-                 var styleCurrentWindowStandard = Native.GetWindowLong(WindowHandle, WindowLongIndex.Style);
-                 var styleCurrentWindowExtended = Native.GetWindowLong(WindowHandle, WindowLongIndex.ExtendedStyle);
-                 targetable = styleCurrentWindowStandard.HasTargetStyles() || styleCurrentWindowExtended.HasExtendedStyles();
-             }, Config.Instance.AppSettings.SlowWindowDetection ? 10 : 2);
-            return targetable;
+            IntPtr hwnd = WindowHandle;
+            if (hwnd == IntPtr.Zero || !Native.IsWindow(hwnd))
+            {
+                return false;
+            }
+
+            try
+            {
+                var targetable = false;
+                await TaskUtilities.StartTaskAndWait(() =>
+                {
+                    var styleCurrentWindowStandard = Native.GetWindowLong(hwnd, WindowLongIndex.Style);
+                    var styleCurrentWindowExtended = Native.GetWindowLong(hwnd, WindowLongIndex.ExtendedStyle);
+                    targetable = styleCurrentWindowStandard.HasTargetStyles() || styleCurrentWindowExtended.HasExtendedStyles();
+                }, Config.Instance.AppSettings.SlowWindowDetection ? 10 : 2).ConfigureAwait(false);
+                return targetable;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         public override string ToString() // so that the ListView control knows how to display this object to the user
@@ -182,14 +256,32 @@ namespace BorderlessGaming.Logic.Models
         }
 
 
-        public static implicit operator Process(ProcessDetails pd)
-        {
-            return pd?.Proc;
-        }
-
         public static implicit operator IntPtr(ProcessDetails pd)
         {
             return pd?.WindowHandle ?? IntPtr.Zero;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+            _disposed = true;
+
+            Process proc = Proc;
+            Proc = null;
+            if (proc != null)
+            {
+                try
+                {
+                    proc.Dispose();
+                }
+                catch
+                {
+                    // Ignored during cleanup
+                }
+            }
         }
     }
 }

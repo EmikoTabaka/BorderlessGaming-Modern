@@ -1,9 +1,8 @@
-﻿using System.Collections.Generic;
-using ProtoBuf;
+﻿// Copyright (c) AndrewMD5; Modified in 2026 by EmikoTabaka — Borderless Gaming Modern (.NET 8 x64 fork) — Licensed under GNU GPLv2.
+using System.Collections.Generic;
 
 namespace BorderlessGaming.Logic.Models
 {
-    [ProtoContract]
     public class HiddenProcess
     {
         /// <summary>
@@ -26,6 +25,12 @@ namespace BorderlessGaming.Logic.Models
             "taskmgr",
             "mmc",
             "rundll32",
+            "msedgewebview2",
+            "applicationframehost",
+            "textinputhost",
+            "shellexperiencehost",
+            "searchhost",
+            "lockapp",
             "vcredist_x86",
             "vcredist_x64",
             "msiexec",
@@ -45,7 +50,6 @@ namespace BorderlessGaming.Logic.Models
             // Let them hide the rest manually
         };
 
-        [ProtoMember(1)]
         public string Name { get; set; }
     }
 }

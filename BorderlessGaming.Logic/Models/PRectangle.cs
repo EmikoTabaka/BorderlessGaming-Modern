@@ -1,21 +1,16 @@
-﻿using System.Drawing;
-using ProtoBuf;
+﻿// Copyright (c) AndrewMD5; Modified in 2026 by EmikoTabaka — Borderless Gaming Modern (.NET 8 x64 fork) — Licensed under GNU GPLv2.
+using System.Drawing;
 
 namespace BorderlessGaming.Logic.Models
 {
-    [ProtoContract]
     public class PRectangle
     {
-        [ProtoMember(1)]
         public int X { get; set; }
 
-        [ProtoMember(2)]
         public int Y { get; set; }
 
-        [ProtoMember(3)]
         public int Width { get; set; }
 
-        [ProtoMember(4)]
         public int Height { get; set; }
 
 
@@ -33,8 +28,7 @@ namespace BorderlessGaming.Logic.Models
 
         public override bool Equals(object obj)
         {
-            var rect = (PRectangle) obj;
-            return rect != null && X == rect.X && Y == rect.Y && Height == rect.Height && Width == rect.Width;
+            return obj is PRectangle rect && X == rect.X && Y == rect.Y && Height == rect.Height && Width == rect.Width;
         }
 
      
@@ -53,6 +47,11 @@ namespace BorderlessGaming.Logic.Models
 
         public static Rectangle ToRectangle(PRectangle pRectangle)
         {
+            if (pRectangle == null)
+            {
+                return Rectangle.Empty;
+            }
+
             return new Rectangle
             {
                 Height = pRectangle.Height,

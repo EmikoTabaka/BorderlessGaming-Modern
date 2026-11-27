@@ -1,6 +1,8 @@
-﻿using System.ComponentModel;
+// Copyright (c) AndrewMD5; Modified in 2026 by EmikoTabaka — Borderless Gaming Modern (.NET 8 x64 fork) — Licensed under GNU GPLv2.
+using System;
+using System.ComponentModel;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
-using ProtoBuf;
 
 namespace BorderlessGaming.Logic.Models
 {
@@ -18,69 +20,78 @@ namespace BorderlessGaming.Logic.Models
         Regex = 2
     }
 
-    [ProtoContract]
     public class Favorite
     {
-        [ProtoMember(1)]
+        private string _cachedRegexPattern;
+        private Regex _cachedRegex;
+
+        public string Id { get; set; } = Guid.NewGuid().ToString("N");
+
         [DefaultValue(FavoriteType.Process)]
         public FavoriteType Type { get; set; } = FavoriteType.Process;
 
-        [ProtoMember(2)]
         [DefaultValue(FavoriteSize.FullScreen)]
         public FavoriteSize Size { get; set; } = FavoriteSize.FullScreen;
 
-        [ProtoMember(3)]
         [DefaultValue("")]
         public string SearchText { get; set; } = "";
 
-        [ProtoMember(4)]
         public PRectangle FavScreen { get; set; }
 
-        [ProtoMember(5)]
         public int OffsetL { get; set; }
 
-        [ProtoMember(6)]
         public int OffsetT { get; set; }
 
-        [ProtoMember(7)]
         public int OffsetR { get; set; }
 
-        [ProtoMember(8)]
         public int OffsetB { get; set; }
 
-        [ProtoMember(9)]
         [DefaultValue(true)]
         public bool ShouldMaximize { get; set; } = true;
 
-        [ProtoMember(10)]
         public int PositionX { get; set; }
 
-        [ProtoMember(11)]
         public int PositionY { get; set; }
 
-        [ProtoMember(12)]
         public int PositionW { get; set; }
 
-        [ProtoMember(13)]
         public int PositionH { get; set; }
 
-        [ProtoMember(14)]
         public bool RemoveMenus { get; set; }
 
-        [ProtoMember(15)]
         public bool TopMost { get; set; }
 
-        [ProtoMember(16)]
         public bool HideWindowsTaskbar { get; set; }
 
-        [ProtoMember(17)]
         public bool HideMouseCursor { get; set; }
 
-        [ProtoMember(18)]
         public bool DelayBorderless { get; set; }
 
-        [ProtoMember(19)]
         public bool MuteInBackground { get; set; }
+
+        [DefaultValue(true)]
+        public bool IsEnabled { get; set; } = true;
+
+        [DefaultValue(true)]
+        public bool BorderlessMode { get; set; } = true;
+
+        public bool ClipCursor { get; set; }
+
+        public int DelaySeconds { get; set; }
+
+        [DefaultValue("")]
+        public string DisplayName { get; set; } = "";
+
+        public int SteamAppId { get; set; }
+
+        [DefaultValue("")]
+        public string ExecutablePath { get; set; } = "";
+
+        [DefaultValue(true)]
+        public bool PreventDisplaySleep { get; set; } = true;
+
+        [DefaultValue("Normal")]
+        public string ProcessPriority { get; set; } = "Normal";
 
 
         /// <summary>
@@ -112,18 +123,96 @@ namespace BorderlessGaming.Logic.Models
 
         public bool Matches(ProcessDetails pd)
         {
-            return Type == FavoriteType.Process && pd.BinaryName == SearchText ||
-                   Type == FavoriteType.Title && pd.WindowTitle == SearchText ||
-                   Type == FavoriteType.Regex && Regex.IsMatch(pd.WindowTitle, SearchText);
+            if (pd == null)
+            {
+                return false;
+            }
+            return Matches(pd.BinaryName, pd.WindowTitle);
+        }
+
+        public bool Matches(string binaryName, string windowTitle)
+        {
+            if (string.IsNullOrWhiteSpace(SearchText))
+            {
+                return false;
+            }
+
+            switch (Type)
+            {
+                case FavoriteType.Process:
+                {
+                    if (string.IsNullOrWhiteSpace(binaryName))
+                    {
+                        return false;
+                    }
+                    string target = NormalizeExeName(SearchText);
+                    string actual = NormalizeExeName(binaryName);
+                    return string.Equals(actual, target, StringComparison.OrdinalIgnoreCase);
+                }
+                case FavoriteType.Title:
+                    return !string.IsNullOrEmpty(windowTitle) &&
+                           string.Equals(windowTitle.Trim(), SearchText.Trim(), StringComparison.OrdinalIgnoreCase);
+                case FavoriteType.Regex:
+                    if (string.IsNullOrEmpty(windowTitle))
+                    {
+                        return false;
+                    }
+                    try
+                    {
+                        Regex compiled = GetOrCompileRegex(SearchText);
+                        return compiled != null && compiled.IsMatch(windowTitle);
+                    }
+                    catch (ArgumentException)
+                    {
+                        return false;
+                    }
+                    catch (RegexMatchTimeoutException)
+                    {
+                        return false;
+                    }
+                default:
+                    return false;
+            }
+        }
+
+        private Regex GetOrCompileRegex(string pattern)
+        {
+            if (string.IsNullOrEmpty(pattern))
+            {
+                return null;
+            }
+
+            Regex cached = _cachedRegex;
+            if (cached != null && string.Equals(_cachedRegexPattern, pattern, StringComparison.Ordinal))
+            {
+                return cached;
+            }
+
+            var compiled = new Regex(pattern, RegexOptions.None, TimeSpan.FromMilliseconds(100));
+            _cachedRegexPattern = pattern;
+            _cachedRegex = compiled;
+            return compiled;
+        }
+
+        private static string NormalizeExeName(string value)
+        {
+            string trimmed = value.Trim();
+            if (trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                return trimmed.Substring(0, trimmed.Length - 4);
+            }
+            return trimmed;
         }
 
         public static Favorite FromWindow(ProcessDetails pd)
         {
-            return new Favorite {SearchText = pd.BinaryName};
+            return new Favorite { SearchText = pd?.BinaryName ?? string.Empty };
         }
 
+        [JsonIgnore]
         public bool IsRunning { get; set; }
 
+        [JsonIgnore]
         public int RunningId { get; set; }
     }
 }

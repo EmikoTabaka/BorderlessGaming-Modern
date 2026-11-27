@@ -1,89 +1,84 @@
-﻿using System;
+﻿// Copyright (c) AndrewMD5; Modified in 2026 by EmikoTabaka — Borderless Gaming Modern (.NET 8 x64 fork) — Licensed under GNU GPLv2.
+using System;
 using System.Diagnostics;
 using System.IO;
+using System.Text;
+using System.Text.Json;
 using System.Windows.Forms;
-using ProtoBuf;
 
 namespace BorderlessGaming.Logic.System.Utilities
 {
-    [ProtoContract]
-    internal class ExceptionModel
+    internal sealed class ExceptionReport
     {
-        [ProtoMember(1)]
-     public string Message { get; set; }   
-        [ProtoMember(2)]
+        public string TimestampUtc { get; set; }
         public string Type { get; set; }
-        [ProtoMember(3)]
+        public string Message { get; set; }
         public string StackTrace { get; set; }
+        public string InnerException { get; set; }
     }
+
     public static class ExceptionHandler
     {
         private static readonly string LogsPath = Path.Combine(AppEnvironment.DataPath, "Logs");
+        private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
+        {
+            WriteIndented = true
+        };
 
         public static void AddGlobalHandlers()
         {
             AppDomain.CurrentDomain.UnhandledException += (sender, args) =>
             {
-                try
+                if (args.ExceptionObject is Exception exception)
                 {
-                    if (!Directory.Exists(LogsPath))
-                    {
-                        Directory.CreateDirectory(LogsPath);
-                    }
-
-                    var filePath = Path.Combine(LogsPath,
-                        $"UnhandledException_{DateTime.Now.ToShortDateString().Replace("/", "-")}.crash");
-
-                    var exception = (Exception) args.ExceptionObject;
-                    using (var file = File.Create(filePath))
-                    {
-                        Serializer.Serialize(file, new ExceptionModel
-                        {
-                            Message = exception.Message,
-                            StackTrace = exception.StackTrace,
-                            Type = exception.GetType().Name
-                        });
-                    }
-                    MessageBox.Show($"An Unhandled Exception was Caught and Logged to:\r\n{filePath}", "Exception Caught", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                }
-                catch
-                {
-                    //
-                    Debug.WriteLine("Exception failed to write.");
+                    WriteCrashLog("UnhandledException", exception);
                 }
             };
-
 
             Application.ThreadException += (sender, args) =>
             {
-                try
+                if (args.Exception != null)
                 {
-                    if (!Directory.Exists(LogsPath))
-                    {
-                        Directory.CreateDirectory(LogsPath);
-                    }
-
-                    var filePath = Path.Combine(LogsPath,
-                        $"ThreadException_{DateTime.Now.ToShortDateString().Replace("/", "-")}.crash");
-
-                    var exception = args.Exception;
-                    using (var file = File.Create(filePath))
-                    {
-                        Serializer.Serialize(file, new ExceptionModel
-                        {
-                            Message = exception.Message,
-                            StackTrace = exception.StackTrace,
-                            Type = exception.GetType().Name
-                        });
-                    }
-                    MessageBox.Show(
-                        $"An Unhandled Thread Exception was Caught and Logged to:\r\n{filePath}",
-                        "Thread Exception Caught", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                }
-                catch
-                {
+                    WriteCrashLog("ThreadException", args.Exception);
                 }
             };
+        }
+
+        private static void WriteCrashLog(string prefix, Exception exception)
+        {
+            try
+            {
+                if (!Directory.Exists(LogsPath))
+                {
+                    Directory.CreateDirectory(LogsPath);
+                }
+
+                string filePath = Path.Combine(
+                    LogsPath,
+                    $"{prefix}_{DateTime.UtcNow:yyyy-MM-dd_HHmmss}.json");
+
+                var report = new ExceptionReport
+                {
+                    TimestampUtc = DateTime.UtcNow.ToString("O"),
+                    Type = exception.GetType().FullName,
+                    Message = exception.Message,
+                    StackTrace = exception.StackTrace,
+                    InnerException = exception.InnerException?.ToString()
+                };
+
+                string json = JsonSerializer.Serialize(report, JsonOptions);
+                File.WriteAllText(filePath, json, Encoding.UTF8);
+
+                MessageBox.Show(
+                    $"An unexpected error occurred and was logged to:\r\n{filePath}",
+                    "Borderless Gaming Modern",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
+            catch
+            {
+                Debug.WriteLine("Exception failed to write.");
+            }
         }
     }
 }

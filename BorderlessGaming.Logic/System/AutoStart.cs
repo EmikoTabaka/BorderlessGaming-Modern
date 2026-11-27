@@ -1,13 +1,18 @@
-﻿using System;
+﻿// Copyright (c) AndrewMD5; Modified in 2026 by EmikoTabaka — Borderless Gaming Modern (.NET 8 x64 fork) — Licensed under GNU GPLv2.
+using System;
 using System.IO;
 using System.Windows.Forms;
+using BorderlessGaming.Logic.Windows;
+using Microsoft.Win32;
 using Microsoft.Win32.TaskScheduler;
 
 namespace BorderlessGaming.Logic.System
 {
     public static class AutoStart
     {
-        private static readonly string _taskName = "BorderlessGaming";
+        public const string TaskName = "BorderlessGamingModern";
+        public const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        public const string ValueName = "BorderlessGamingModern";
 
         /// <summary>
         ///     So we can clean up peoples old startup shortcuts
@@ -16,10 +21,17 @@ namespace BorderlessGaming.Logic.System
         /// <returns></returns>
         public static bool DeleteLegacy(string shortcutPath)
         {
-            if (!string.IsNullOrEmpty(shortcutPath) && File.Exists(shortcutPath))
+            try
             {
-                File.Delete(shortcutPath);
-                return true;
+                if (!string.IsNullOrEmpty(shortcutPath) && File.Exists(shortcutPath))
+                {
+                    File.Delete(shortcutPath);
+                    return true;
+                }
+            }
+            catch
+            {
+                // Ignored if shortcut is locked or inaccessible
             }
 
             return false;
@@ -51,48 +63,89 @@ namespace BorderlessGaming.Logic.System
 
         private static void DeleteStartup()
         {
-            using (var sched = new TaskService())
-            {
-                var t = sched.GetTask(_taskName);
-                var taskExists = t != null;
-                if (taskExists)
-                {
-                    sched.RootFolder.DeleteTask(_taskName, false);
-                }
-            }
-        }
-
-
-        private static void CreateEntry(string silentMinimize)
-        {
+            DeleteRunKey();
             try
             {
                 using (var sched = new TaskService())
                 {
-                    var t = sched.GetTask(_taskName);
-                    var taskExists = t != null;
-                    if (taskExists)
+                    if (sched.GetTask(TaskName) != null)
                     {
-                        return;
+                        sched.RootFolder.DeleteTask(TaskName, false);
                     }
-                    var td = TaskService.Instance.NewTask();
-                    td.Principal.RunLevel = TaskRunLevel.Highest;
-                    td.RegistrationInfo.Author = "Andrew Sampson";
-                    td.RegistrationInfo.Date = new DateTime();
-                    td.RegistrationInfo.Description = "Starts Borderless Gaming when booting.";
-                    //wait 10 seconds until after login is complete to boot
-                    var logT = new LogonTrigger {Delay = new TimeSpan(0, 0, 0, 10)};
-                    td.Triggers.Add(logT);
-                    td.Actions.Add(new ExecAction(AppEnvironment.Path, silentMinimize, null));
-                    td.Settings.DisallowStartIfOnBatteries = false;
-                    td.Settings.StopIfGoingOnBatteries = false;
-                    TaskService.Instance.RootFolder.RegisterTaskDefinition(_taskName, td);
-                    Console.WriteLine("Task Registered");
                 }
             }
-            catch (Exception)
+            catch
             {
-                //  MessageBox.Show(ex.Message);
+                // Non-elevated users cannot remove elevated Scheduled Tasks; HKCU Run entry is still cleared.
+            }
+        }
+
+        private static void CreateEntry(string silentMinimize)
+        {
+            string exePath = AppEnvironment.Path;
+            string command = string.IsNullOrWhiteSpace(silentMinimize)
+                ? $"\"{exePath}\""
+                : $"\"{exePath}\" {silentMinimize.Trim()}";
+
+            if (Uac.Elevated)
+            {
+                try
+                {
+                    using (var sched = new TaskService())
+                    {
+                        var td = sched.NewTask();
+                        td.Principal.RunLevel = TaskRunLevel.Highest;
+                        td.RegistrationInfo.Author = "EmikoTabaka";
+                        td.RegistrationInfo.Date = DateTime.UtcNow;
+                        td.RegistrationInfo.Description = "Starts Borderless Gaming Modern when booting.";
+                        var logT = new LogonTrigger { Delay = TimeSpan.FromSeconds(10) };
+                        td.Triggers.Add(logT);
+                        td.Actions.Add(new ExecAction(exePath, silentMinimize, null));
+                        td.Settings.DisallowStartIfOnBatteries = false;
+                        td.Settings.StopIfGoingOnBatteries = false;
+                        sched.RootFolder.RegisterTaskDefinition(TaskName, td);
+                    }
+
+                    // Avoid launching twice if a standard user HKCU Run key existed previously
+                    DeleteRunKey();
+                    return;
+                }
+                catch
+                {
+                    // Fallback to HKCU Run key below if Task Scheduler registration fails
+                }
+            }
+
+            WriteRunKey(command);
+        }
+
+        private static void WriteRunKey(string command)
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKeyPath))
+                {
+                    key?.SetValue(ValueName, command, RegistryValueKind.String);
+                }
+            }
+            catch
+            {
+                // Ignored if registry access is blocked
+            }
+        }
+
+        private static void DeleteRunKey()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true))
+                {
+                    key?.DeleteValue(ValueName, throwOnMissingValue: false);
+                }
+            }
+            catch
+            {
+                // Ignored if registry key cannot be modified
             }
         }
     }
