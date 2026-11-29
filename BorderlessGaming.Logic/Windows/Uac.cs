@@ -1,18 +1,43 @@
-﻿using System;
-using System.Collections.Generic;
+// Copyright (c) AndrewMD5; Modified in 2026 by EmikoTabaka — Borderless Gaming Modern (.NET 8 x64 fork) — Licensed under GNU GPLv2.
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Linq;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
-using System.Text;
-using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
 namespace BorderlessGaming.Logic.Windows
 {
    public static class Uac
     {
+        public const int ErrorAccessDenied = 5;
+
+        public static bool IsAccessDenied(int win32Error) => win32Error == ErrorAccessDenied;
+
+        public static bool IsAccessDeniedException(Win32Exception ex) => ex != null && ex.NativeErrorCode == ErrorAccessDenied;
+
+        public static bool IsWindowProcessElevated(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            try
+            {
+                Native.GetWindowThreadProcessId(hwnd, out uint pid);
+                return pid > 0 && IsProcessElevated((int)pid);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool RequiresAdminElevation(bool isAppElevated, bool targetIsElevated, bool accessDeniedObserved = false) =>
+            !isAppElevated && (targetIsElevated || accessDeniedObserved);
+
         public static bool Elevated
         {
             get
@@ -49,6 +74,164 @@ namespace BorderlessGaming.Logic.Windows
             return false;
         }
 
+        public static bool IsProcessElevated(int pid)
+        {
+            if (pid <= 0)
+            {
+                return false;
+            }
+
+            if (pid == Environment.ProcessId)
+            {
+                return Elevated;
+            }
+
+            IntPtr hProcess = IntPtr.Zero;
+            SafeTokenHandle hToken = null;
+            IntPtr pTokenElevation = IntPtr.Zero;
+
+            try
+            {
+                hProcess = NativeMethods.OpenProcess(NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+                if (hProcess == IntPtr.Zero)
+                {
+                    return Marshal.GetLastWin32Error() == NativeMethods.ERROR_ACCESS_DENIED;
+                }
+
+                if (!NativeMethods.OpenProcessToken(hProcess, NativeMethods.TOKEN_QUERY, out hToken))
+                {
+                    return Marshal.GetLastWin32Error() == NativeMethods.ERROR_ACCESS_DENIED;
+                }
+
+                int cbTokenElevation = Marshal.SizeOf(typeof(TOKEN_ELEVATION));
+                pTokenElevation = Marshal.AllocHGlobal(cbTokenElevation);
+                if (pTokenElevation == IntPtr.Zero)
+                {
+                    return false;
+                }
+
+                if (!NativeMethods.GetTokenInformation(
+                    hToken,
+                    TOKEN_INFORMATION_CLASS.TokenElevation,
+                    pTokenElevation,
+                    cbTokenElevation,
+                    out cbTokenElevation))
+                {
+                    return Marshal.GetLastWin32Error() == NativeMethods.ERROR_ACCESS_DENIED;
+                }
+
+                TOKEN_ELEVATION elevation = (TOKEN_ELEVATION)Marshal.PtrToStructure(
+                    pTokenElevation, typeof(TOKEN_ELEVATION));
+                return elevation.TokenIsElevated != 0;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (pTokenElevation != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(pTokenElevation);
+                }
+                if (hToken != null)
+                {
+                    hToken.Close();
+                }
+                if (hProcess != IntPtr.Zero)
+                {
+                    SafeTokenHandle.CloseHandle(hProcess);
+                }
+            }
+        }
+
+        public static bool TryHasProcessExited(int pid, out bool hasExited)
+        {
+            hasExited = false;
+            if (pid <= 0)
+            {
+                hasExited = true;
+                return true;
+            }
+
+            IntPtr hProcess = NativeMethods.OpenProcess(NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if (hProcess == IntPtr.Zero)
+            {
+                int err = Marshal.GetLastWin32Error();
+                if (err == NativeMethods.ERROR_INVALID_PARAMETER)
+                {
+                    hasExited = true;
+                    return true;
+                }
+                return false;
+            }
+
+            try
+            {
+                if (NativeMethods.GetExitCodeProcess(hProcess, out uint exitCode))
+                {
+                    hasExited = exitCode != NativeMethods.STILL_ACTIVE;
+                    return true;
+                }
+
+                return false;
+            }
+            finally
+            {
+                SafeTokenHandle.CloseHandle(hProcess);
+            }
+        }
+
+        public static bool RestartAsAdministrator(string arguments = null)
+        {
+            try
+            {
+                string exePath = Environment.ProcessPath;
+                if (string.IsNullOrEmpty(exePath))
+                {
+                    try
+                    {
+                        using (Process current = Process.GetCurrentProcess())
+                        {
+                            exePath = current.MainModule?.FileName;
+                        }
+                    }
+                    catch
+                    {
+                        // Fallback below
+                    }
+                }
+
+                if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath))
+                {
+                    return false;
+                }
+
+                var psi = new ProcessStartInfo
+                {
+                    FileName = exePath,
+                    Arguments = arguments ?? string.Empty,
+                    UseShellExecute = true,
+                    Verb = "runas",
+                    WorkingDirectory = Path.GetDirectoryName(exePath) ?? AppDomain.CurrentDomain.BaseDirectory
+                };
+
+                using (Process started = Process.Start(psi))
+                {
+                    return true;
+                }
+            }
+            catch (Win32Exception)
+            {
+                // User cancelled UAC prompt (ERROR_CANCELLED = 1223) or start failed
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         #region Helper Functions for Admin Privileges and Elevation Status
 
         /// <summary>
@@ -64,9 +247,11 @@ namespace BorderlessGaming.Logic.Windows
         /// </returns>
         public static bool IsRunAsAdmin()
         {
-            WindowsIdentity id = WindowsIdentity.GetCurrent();
-            WindowsPrincipal principal = new WindowsPrincipal(id);
-            return principal.IsInRole(WindowsBuiltInRole.Administrator);
+            using (WindowsIdentity id = WindowsIdentity.GetCurrent())
+            {
+                var principal = new WindowsPrincipal(id);
+                return principal.IsInRole(WindowsBuiltInRole.Administrator);
+            }
         }
 
 
@@ -104,10 +289,13 @@ namespace BorderlessGaming.Logic.Windows
             try
             {
                 // Open the access token of the current process with TOKEN_QUERY.
-                if (!NativeMethods.OpenProcessToken(Process.GetCurrentProcess().Handle,
-                    NativeMethods.TOKEN_QUERY, out hToken))
+                using (Process current = Process.GetCurrentProcess())
                 {
-                    throw new Win32Exception();
+                    if (!NativeMethods.OpenProcessToken(current.Handle,
+                        NativeMethods.TOKEN_QUERY, out hToken))
+                    {
+                        throw new Win32Exception();
+                    }
                 }
 
                 // Allocate a buffer for the elevation information.
@@ -199,31 +387,6 @@ namespace BorderlessGaming.Logic.Windows
     }
 
     /// <summary>
-    /// The SECURITY_IMPERSONATION_LEVEL enumeration type contains values 
-    /// that specify security impersonation levels. Security impersonation 
-    /// levels govern the degree to which a server process can act on behalf 
-    /// of a client process.
-    /// </summary>
-    internal enum SECURITY_IMPERSONATION_LEVEL
-    {
-        SecurityAnonymous,
-        SecurityIdentification,
-        SecurityImpersonation,
-        SecurityDelegation
-    }
-
-    /// <summary>
-    /// The structure represents a security identifier (SID) and its 
-    /// attributes. SIDs are used to uniquely identify users or groups.
-    /// </summary>
-    [StructLayout(LayoutKind.Sequential)]
-    internal struct SID_AND_ATTRIBUTES
-    {
-        public IntPtr Sid;
-        public UInt32 Attributes;
-    }
-
-    /// <summary>
     /// The structure indicates whether a token has elevated privileges.
     /// </summary>
     [StructLayout(LayoutKind.Sequential)]
@@ -257,36 +420,18 @@ namespace BorderlessGaming.Logic.Windows
 
     internal class NativeMethods
     {
-        // Token Specific Access Rights
-
-        public const UInt32 STANDARD_RIGHTS_REQUIRED = 0x000F0000;
-        public const UInt32 STANDARD_RIGHTS_READ = 0x00020000;
-        public const UInt32 TOKEN_ASSIGN_PRIMARY = 0x0001;
-        public const UInt32 TOKEN_DUPLICATE = 0x0002;
-        public const UInt32 TOKEN_IMPERSONATE = 0x0004;
         public const UInt32 TOKEN_QUERY = 0x0008;
-        public const UInt32 TOKEN_QUERY_SOURCE = 0x0010;
-        public const UInt32 TOKEN_ADJUST_PRIVILEGES = 0x0020;
-        public const UInt32 TOKEN_ADJUST_GROUPS = 0x0040;
-        public const UInt32 TOKEN_ADJUST_DEFAULT = 0x0080;
-        public const UInt32 TOKEN_ADJUST_SESSIONID = 0x0100;
-        public const UInt32 TOKEN_READ = (STANDARD_RIGHTS_READ | TOKEN_QUERY);
-        public const UInt32 TOKEN_ALL_ACCESS = (STANDARD_RIGHTS_REQUIRED |
-                                                TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE |
-                                                TOKEN_QUERY | TOKEN_QUERY_SOURCE | TOKEN_ADJUST_PRIVILEGES |
-                                                TOKEN_ADJUST_GROUPS | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID);
+        public const Int32 ERROR_ACCESS_DENIED = 5;
+        public const Int32 ERROR_INVALID_PARAMETER = 87;
+        public const UInt32 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        public const UInt32 STILL_ACTIVE = 259;
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern IntPtr OpenProcess(UInt32 dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, Int32 dwProcessId);
 
-        public const Int32 ERROR_INSUFFICIENT_BUFFER = 122;
-
-
-        // Integrity Levels
-
-        public const Int32 SECURITY_MANDATORY_UNTRUSTED_RID = 0x00000000;
-        public const Int32 SECURITY_MANDATORY_LOW_RID = 0x00001000;
-        public const Int32 SECURITY_MANDATORY_MEDIUM_RID = 0x00002000;
-        public const Int32 SECURITY_MANDATORY_HIGH_RID = 0x00003000;
-        public const Int32 SECURITY_MANDATORY_SYSTEM_RID = 0x00004000;
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetExitCodeProcess(IntPtr hProcess, out UInt32 lpExitCode);
 
 
         /// <summary>
@@ -343,12 +488,5 @@ namespace BorderlessGaming.Logic.Windows
             IntPtr pTokenInfo,
             Int32 tokenInfoLength,
             out Int32 returnLength);
-
-
-        /// <summary>
-        /// Sets the elevation required state for a specified button or 
-        /// command link to display an elevated icon. 
-        /// </summary>
-        public const UInt32 BCM_SETSHIELD = 0x160C;
     }
 }

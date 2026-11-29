@@ -1,8 +1,11 @@
-﻿using System;
+// Copyright (c) AndrewMD5; Modified in 2026 by EmikoTabaka — Borderless Gaming Modern (.NET 8 x64 fork) — Licensed under GNU GPLv2.
+using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Drawing;
 using System.IO;
-using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using BorderlessGaming.Logic.Models;
@@ -13,13 +16,17 @@ namespace BorderlessGaming.Logic.Windows
 {
     public static class Manipulation
     {
+        private static int _failSafeRegistered;
+        private static readonly object _taskbarLock = new object();
+        private static readonly object _cursorLock = new object();
+
         // Cursor swap data
         private static Cursor curInvisibleCursor;
-
         private static IntPtr hCursorOriginal = IntPtr.Zero;
 
-        // List of original screens prior to Windows taskbar hidden
+        // List of original screens and secondary taskbars prior to Windows taskbar hidden
         private static readonly List<OriginalScreenInfo> OriginalScreens = new List<OriginalScreenInfo>();
+        private static readonly List<IntPtr> HiddenSecondaryTaskbars = new List<IntPtr>();
 
         // Windows taskbar hidden data
         public static bool WindowsTaskbarIsHidden;
@@ -27,266 +34,477 @@ namespace BorderlessGaming.Logic.Windows
         // Mouse cursor hidden data
         public static bool MouseCursorIsHidden;
 
-        /// <summary>
-        ///     remove the menu, resize the window, remove border, and maximize
-        /// </summary>
-        public static async Task MakeWindowBorderless(ProcessDetails processDetails, Form frmMain, IntPtr targetWindow,
-            Rectangle targetFrame, Favorite favDetails)
+        // Cursor clip tracking
+        public static bool IsCursorClippedByProfile { get; private set; }
+
+        public const WindowStyleFlags BorderlessExtendedStripMask =
+            WindowStyleFlags.ExtendedClientEdge
+            | WindowStyleFlags.ExtendedDlgModalFrame
+            | WindowStyleFlags.ExtendedWindowEdge
+            | WindowStyleFlags.ExtendedComposited
+            | WindowStyleFlags.ExtendedLayered
+            | WindowStyleFlags.ExtendedStaticEdge
+            | WindowStyleFlags.ExtendedToolWindow
+            | WindowStyleFlags.ExtendedAppWindow;
+
+        public static bool ApplyCursorClip(IntPtr hWnd, bool fromProfile = false, ProcessDetails processDetails = null)
         {
-            if (NeedsDelay(targetWindow))
+            if (CursorClipService.ClipToWindow(hWnd, out _, out bool accessDenied))
             {
-                await MakeWindowBorderlessDelayed(processDetails, frmMain, targetWindow, targetFrame, favDetails);
+                IsCursorClippedByProfile = fromProfile;
+                return true;
+            }
+
+            if (accessDenied && processDetails != null)
+            {
+                processDetails.AccessDenied = true;
+                processDetails.NoAccess = true;
+            }
+
+            return false;
+        }
+
+        private static bool TrySetWindowLong(
+            IntPtr hwnd,
+            WindowLongIndex index,
+            WindowStyleFlags newStyle,
+            ProcessDetails pd)
+        {
+            try
+            {
+                Native.SetLastError(0);
+                IntPtr prev = Native.SetWindowLongPtr(hwnd, index, new IntPtr(unchecked((int)(uint)newStyle)));
+                if (prev == IntPtr.Zero && Uac.IsAccessDenied(Marshal.GetLastWin32Error()))
+                {
+                    if (pd != null)
+                    {
+                        pd.AccessDenied = true;
+                        pd.NoAccess = true;
+                    }
+                    return false;
+                }
+                return true;
+            }
+            catch (Win32Exception ex)
+            {
+                if (Uac.IsAccessDeniedException(ex) && pd != null)
+                {
+                    pd.AccessDenied = true;
+                    pd.NoAccess = true;
+                }
+                return false;
+            }
+        }
+
+        private static bool TrySetWindowPos(
+            IntPtr hwnd,
+            IntPtr insertAfter,
+            int x,
+            int y,
+            int cx,
+            int cy,
+            SetWindowPosFlags flags,
+            ProcessDetails pd)
+        {
+            try
+            {
+                Native.SetLastError(0);
+                bool ok = Native.SetWindowPos(hwnd, insertAfter, x, y, cx, cy, flags);
+                if (!ok && Uac.IsAccessDenied(Marshal.GetLastWin32Error()))
+                {
+                    if (pd != null)
+                    {
+                        pd.AccessDenied = true;
+                        pd.NoAccess = true;
+                    }
+                }
+                return ok;
+            }
+            catch (Win32Exception ex)
+            {
+                if (Uac.IsAccessDeniedException(ex) && pd != null)
+                {
+                    pd.AccessDenied = true;
+                    pd.NoAccess = true;
+                }
+                return false;
+            }
+        }
+
+        private static async Task<bool> ApplyWindowRectMixedDpiSafeAsync(
+            IntPtr targetWindow,
+            Rectangle targetRect,
+            ProcessDetails processDetails,
+            CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested || !Native.IsWindow(targetWindow))
+            {
+                return false;
+            }
+
+            uint currentDpi = DpiHelper.GetWindowDpi(targetWindow);
+            Rectangle currentMon = DpiHelper.GetPhysicalMonitorBounds(targetWindow);
+            var targetCenter = new Point(
+                targetRect.X + (targetRect.Width / 2),
+                targetRect.Y + (targetRect.Height / 2));
+            uint targetDpi = DpiHelper.GetMonitorDpiAtPoint(targetCenter);
+            Rectangle targetMon = DpiHelper.GetPhysicalMonitorBoundsAtPoint(targetCenter);
+
+            bool crossMonitorOrDpi = currentDpi != targetDpi ||
+                (!currentMon.IsEmpty && !targetMon.IsEmpty && !currentMon.Equals(targetMon));
+
+            if (crossMonitorOrDpi)
+            {
+                bool firstOk = TrySetWindowPos(
+                    targetWindow,
+                    IntPtr.Zero,
+                    targetRect.X,
+                    targetRect.Y,
+                    targetRect.Width,
+                    targetRect.Height,
+                    SetWindowPosFlags.ShowWindow | SetWindowPosFlags.NoOwnerZOrder | SetWindowPosFlags.NoSendChanging,
+                    processDetails);
+
+                if (!firstOk && processDetails?.AccessDenied == true)
+                {
+                    return false;
+                }
+
+                if (currentDpi != targetDpi)
+                {
+                    await Task.Delay(50, cancellationToken).ConfigureAwait(false);
+                }
+
+                if (cancellationToken.IsCancellationRequested || !Native.IsWindow(targetWindow))
+                {
+                    return false;
+                }
+
+                return TrySetWindowPos(
+                    targetWindow,
+                    IntPtr.Zero,
+                    targetRect.X,
+                    targetRect.Y,
+                    targetRect.Width,
+                    targetRect.Height,
+                    SetWindowPosFlags.FrameChanged | SetWindowPosFlags.ShowWindow |
+                    SetWindowPosFlags.NoOwnerZOrder | SetWindowPosFlags.NoSendChanging,
+                    processDetails);
+            }
+
+            return TrySetWindowPos(
+                targetWindow,
+                IntPtr.Zero,
+                targetRect.X,
+                targetRect.Y,
+                targetRect.Width,
+                targetRect.Height,
+                SetWindowPosFlags.FrameChanged | SetWindowPosFlags.ShowWindow |
+                SetWindowPosFlags.NoOwnerZOrder | SetWindowPosFlags.NoSendChanging,
+                processDetails);
+        }
+
+        public static void ReleaseCursorClip()
+        {
+            CursorClipService.ForceReleaseGlobalClip();
+            IsCursorClippedByProfile = false;
+        }
+
+        private static void RegisterFailSafe()
+        {
+            if (Interlocked.Exchange(ref _failSafeRegistered, 1) != 0)
+            {
+                return;
+            }
+
+            AppDomain.CurrentDomain.ProcessExit += (_, __) => RestoreDesktopStateFailSafe();
+            AppDomain.CurrentDomain.UnhandledException += (_, __) => RestoreDesktopStateFailSafe();
+        }
+
+        private static void RestoreDesktopStateFailSafe()
+        {
+            try
+            {
+                if (Volatile.Read(ref WindowsTaskbarIsHidden))
+                {
+                    ToggleWindowsTaskbarVisibility(Boolstate.True);
+                }
+            }
+            catch
+            {
+                // Ignored during teardown
+            }
+
+            try
+            {
+                if (Volatile.Read(ref MouseCursorIsHidden))
+                {
+                    ToggleMouseCursorVisibility(null, Boolstate.True);
+                }
+            }
+            catch
+            {
+                // Ignored during teardown
+            }
+        }
+
+        private static void EnsureMainFormVisibleForTaskbarHide(Form frmMain)
+        {
+            if (frmMain == null || frmMain.IsDisposed)
+            {
+                return;
+            }
+
+            void ShowAction()
+            {
+                if (frmMain.IsDisposed)
+                {
+                    return;
+                }
+
+                Native.ShowWindow(frmMain.Handle, WindowShowStyle.ShowNoActivate);
+                if (frmMain.WindowState == FormWindowState.Minimized)
+                {
+                    frmMain.WindowState = FormWindowState.Normal;
+                }
+            }
+
+            if (frmMain.InvokeRequired)
+            {
+                try
+                {
+                    frmMain.BeginInvoke((Action)ShowAction);
+                }
+                catch
+                {
+                    // Ignored
+                }
             }
             else
             {
-                // Automatically match a window to favorite details, if that information is available.
-                // Note: if one is not available, the default settings will be used as a new Favorite() object.
+                ShowAction();
+            }
+        }
 
-                // Automatically match this window to a process
+        /// <summary>
+        ///     remove the menu, resize the window, remove border, and maximize
+        /// </summary>
+        public static Task MakeWindowBorderless(ProcessDetails processDetails, Form frmMain, IntPtr targetWindow,
+            Rectangle targetFrame, Favorite favDetails)
+        {
+            return MakeWindowBorderless(processDetails, frmMain, targetWindow, targetFrame, favDetails, CancellationToken.None, overrideTimeout: false);
+        }
 
-                // Failsafe to prevent rapid switching, but also allow a few changes to the window handle (to be persistent)
-                if (processDetails != null)
+        public static Task MakeWindowBorderless(ProcessDetails processDetails, Form frmMain, IntPtr targetWindow,
+            Rectangle targetFrame, Favorite favDetails, CancellationToken cancellationToken)
+        {
+            return MakeWindowBorderless(processDetails, frmMain, targetWindow, targetFrame, favDetails, cancellationToken, overrideTimeout: false);
+        }
+
+        public static async Task MakeWindowBorderless(ProcessDetails processDetails, Form frmMain, IntPtr targetWindow,
+            Rectangle targetFrame, Favorite favDetails, CancellationToken cancellationToken, bool overrideTimeout)
+        {
+            if (cancellationToken.IsCancellationRequested || targetWindow == IntPtr.Zero || !Native.IsWindow(targetWindow))
+            {
+                return;
+            }
+
+            favDetails ??= Favorite.FromWindow(processDetails);
+
+            // Failsafe to prevent rapid switching, but also allow a few changes to the window handle (to be persistent).
+            // Explicit user/controller re-applications (overrideTimeout == true) always re-apply live profile changes.
+            if (!overrideTimeout && processDetails != null && processDetails.MadeBorderless)
+            {
+                if (processDetails.MadeBorderlessAttempts > 3 || !await processDetails.WindowHasTargetableStyles().ConfigureAwait(false))
                 {
-                    if (processDetails.MadeBorderless)
-                    {
-                        if (processDetails.MadeBorderlessAttempts > 3 || ! await processDetails.WindowHasTargetableStyles())
-                        {
-                            return;
-                        }
-                    }
-                }
-
-                // If no target frame was specified, assume the entire space on the primary screen
-                if (targetFrame.Width == 0 || targetFrame.Height == 0)
-                {
-                    targetFrame = Screen.FromHandle(targetWindow).Bounds;
-                }
-
-                // Get window styles
-                var styleCurrentWindowStandard = Native.GetWindowLong(targetWindow, WindowLongIndex.Style);
-                var styleCurrentWindowExtended = Native.GetWindowLong(targetWindow, WindowLongIndex.ExtendedStyle);
-
-                // Compute new styles (XOR of the inverse of all the bits to filter)
-                var styleNewWindowStandard =
-                    styleCurrentWindowStandard
-                    & ~(
-                        WindowStyleFlags.Caption // composite of Border and DialogFrame
-                        //   | WindowStyleFlags.Border
-                        //   | WindowStyleFlags.DialogFrame                  
-                        | WindowStyleFlags.ThickFrame
-                        | WindowStyleFlags.SystemMenu
-                        | WindowStyleFlags.MaximizeBox // same as TabStop
-                        | WindowStyleFlags.MinimizeBox // same as Group
-                    );
-
-                var styleNewWindowExtended =
-                    styleCurrentWindowExtended
-                    & ~(
-                        WindowStyleFlags.ExtendedDlgModalFrame
-                        | WindowStyleFlags.ExtendedComposited
-                        | WindowStyleFlags.ExtendedWindowEdge
-                        | WindowStyleFlags.ExtendedClientEdge
-                        | WindowStyleFlags.ExtendedLayered
-                        | WindowStyleFlags.ExtendedStaticEdge
-                        | WindowStyleFlags.ExtendedToolWindow
-                        | WindowStyleFlags.ExtendedAppWindow
-                    );
-
-                // Should have process details by now
-                if (processDetails != null)
-                {
-                    // Save original details on this window so that we have a chance at undoing the process
-                    processDetails.OriginalStyleFlagsStandard = styleCurrentWindowStandard;
-                    processDetails.OriginalStyleFlagsExtended = styleCurrentWindowExtended;
-                    Native.Rect rectTemp;
-                    Native.GetWindowRect(processDetails.WindowHandle, out rectTemp);
-                    processDetails.OriginalLocation = new Rectangle(rectTemp.Left, rectTemp.Top,
-                        rectTemp.Right - rectTemp.Left, rectTemp.Bottom - rectTemp.Top);
-                }
-
-                // remove the menu and menuitems and force a redraw
-                if (favDetails.RemoveMenus)
-                {
-                    // unfortunately, menus can't be re-added easily so they aren't removed by default anymore
-                    var menuHandle = Native.GetMenu(targetWindow);
-                    if (menuHandle != IntPtr.Zero)
-                    {
-                        var menuItemCount = Native.GetMenuItemCount(menuHandle);
-
-                        for (var i = 0; i < menuItemCount; i++)
-                        {
-                            Native.RemoveMenu(menuHandle, 0, MenuFlags.ByPosition | MenuFlags.Remove);
-                        }
-
-                        Native.DrawMenuBar(targetWindow);
-                    }
-                }
-
-                // auto-hide the Windows taskbar (do this before resizing the window)
-                if (favDetails.HideWindowsTaskbar)
-                {
-                    Native.ShowWindow(frmMain.Handle, WindowShowStyle.ShowNoActivate);
-                    if (frmMain.WindowState == FormWindowState.Minimized)
-                    {
-                        frmMain.WindowState = FormWindowState.Normal;
-                    }
-
-                    ToggleWindowsTaskbarVisibility(Boolstate.False);
-                }
-
-                // auto-hide the mouse cursor
-                if (favDetails.HideMouseCursor)
-                {
-                    ToggleMouseCursorVisibility(frmMain, Boolstate.False);
-                }
-
-                // update window styles
-                Native.SetWindowLong(targetWindow, WindowLongIndex.Style, styleNewWindowStandard);
-                Native.SetWindowLong(targetWindow, WindowLongIndex.ExtendedStyle, styleNewWindowExtended);
-
-                // update window position
-                if (favDetails.Size != FavoriteSize.NoChange)
-                {
-                    if (favDetails.Size == FavoriteSize.FullScreen || favDetails.PositionW == 0 ||
-                        favDetails.PositionH == 0)
-                    {
-                        // Set the window size to the biggest possible, using bounding adjustments
-                        Native.SetWindowPos
-                        (
-                            targetWindow,
-                            0,
-                            targetFrame.X + favDetails.OffsetL,
-                            targetFrame.Y + favDetails.OffsetT,
-                            targetFrame.Width - favDetails.OffsetL + favDetails.OffsetR,
-                            targetFrame.Height - favDetails.OffsetT + favDetails.OffsetB,
-                            SetWindowPosFlags.ShowWindow | SetWindowPosFlags.NoOwnerZOrder |
-                            SetWindowPosFlags.NoSendChanging
-                        );
-
-                        // And auto-maximize
-                        if (favDetails.ShouldMaximize)
-                        {
-                            Native.ShowWindow(targetWindow, WindowShowStyle.Maximize);
-                        }
-                    }
-                    else
-                    {
-                        // Set the window size to the exact position specified by the user
-                        Native.SetWindowPos
-                        (
-                            targetWindow,
-                            0,
-                            favDetails.PositionX,
-                            favDetails.PositionY,
-                            favDetails.PositionW,
-                            favDetails.PositionH,
-                            SetWindowPosFlags.ShowWindow | SetWindowPosFlags.NoOwnerZOrder |
-                            SetWindowPosFlags.NoSendChanging
-                        );
-                    }
-                }
-
-                // Set topmost
-                if (favDetails.TopMost)
-                {
-                    Native.SetWindowPos
-                    (
-                        targetWindow,
-                        Native.HWND_TOPMOST,
-                        0,
-                        0,
-                        0,
-                        0,
-                        SetWindowPosFlags.ShowWindow | SetWindowPosFlags.NoMove | SetWindowPosFlags.NoSize |
-                        SetWindowPosFlags.NoSendChanging
-                    );
+                    return;
                 }
             }
 
-            // Make a note that we attempted to make the window borderless
-            if (processDetails != null)
+            if (cancellationToken.IsCancellationRequested || !Native.IsWindow(targetWindow))
+            {
+                return;
+            }
+
+            // Query physical DPI of the target window under PerMonitorV2 awareness
+            DpiHelper.GetWindowDpi(targetWindow);
+
+            // If no target frame was specified, assume the entire physical bounds of the window's monitor
+            if (targetFrame.Width <= 0 || targetFrame.Height <= 0)
+            {
+                targetFrame = DpiHelper.GetPhysicalMonitorBounds(targetWindow);
+            }
+
+            var styleCurrentWindowStandard = Native.GetWindowLong(targetWindow, WindowLongIndex.Style);
+            var styleCurrentWindowExtended = Native.GetWindowLong(targetWindow, WindowLongIndex.ExtendedStyle);
+
+            // Save original state before restoring/clearing maximize/minimize so restoration matches initial window state.
+            // Preserve the first pre-borderless snapshot during live profile re-application on an already-borderless window.
+            if (processDetails != null && !processDetails.MadeBorderless && !processDetails.HasSavedOriginalState)
+            {
+                processDetails.OriginalStyleFlagsStandard = styleCurrentWindowStandard;
+                processDetails.OriginalStyleFlagsExtended = styleCurrentWindowExtended;
+            }
+
+            // Clear WS_MAXIMIZE / WS_MINIMIZE via ShowWindow(Restore) before reading OriginalLocation (if minimized) and before SetWindowPos
+            if ((styleCurrentWindowStandard & (WindowStyleFlags.Maximize | WindowStyleFlags.Minimize)) != 0)
+            {
+                Native.ShowWindow(targetWindow, WindowShowStyle.Restore);
+            }
+
+            if (processDetails != null && !processDetails.MadeBorderless && !processDetails.HasSavedOriginalState)
+            {
+                if (Native.GetWindowRect(targetWindow, out Native.Rect rectTemp) &&
+                    rectTemp.Left > -30000 &&
+                    rectTemp.Top > -30000 &&
+                    rectTemp.Width > 0 &&
+                    rectTemp.Height > 0)
+                {
+                    processDetails.OriginalLocation = new Rectangle(
+                        rectTemp.Left,
+                        rectTemp.Top,
+                        rectTemp.Width,
+                        rectTemp.Height);
+                }
+                processDetails.HasSavedOriginalState = true;
+            }
+
+            var styleNewWindowStandard =
+                styleCurrentWindowStandard
+                & ~(
+                    WindowStyleFlags.Caption
+                    | WindowStyleFlags.ThickFrame
+                    | WindowStyleFlags.SystemMenu
+                    | WindowStyleFlags.MaximizeBox
+                    | WindowStyleFlags.MinimizeBox
+                    | WindowStyleFlags.Maximize
+                    | WindowStyleFlags.Minimize
+                );
+
+            var styleNewWindowExtended = styleCurrentWindowExtended & ~BorderlessExtendedStripMask;
+
+            RemoveWindowMenusIfConfigured(targetWindow, favDetails);
+
+            if (favDetails.HideWindowsTaskbar)
+            {
+                EnsureMainFormVisibleForTaskbarHide(frmMain);
+                ToggleWindowsTaskbarVisibility(Boolstate.False);
+            }
+
+            if (favDetails.HideMouseCursor)
+            {
+                ToggleMouseCursorVisibility(frmMain, Boolstate.False);
+            }
+
+            bool isFullScreenTarget = favDetails.Size == FavoriteSize.FullScreen || favDetails.PositionW <= 0 || favDetails.PositionH <= 0;
+            bool shouldAutoMaximize = ShouldAutoMaximize(favDetails);
+
+            bool delayed = NeedsDelay(targetWindow);
+            bool styleOrPosAccessDenied = false;
+
+            try
+            {
+                if (!delayed)
+                {
+                    if (!ApplyBorderlessStyles(targetWindow, styleNewWindowStandard, styleNewWindowExtended, processDetails))
+                    {
+                        styleOrPosAccessDenied = true;
+                    }
+
+                    if (!await ApplyTargetGeometryAsync(targetWindow, targetFrame, favDetails, isFullScreenTarget, flushFrameChangedWhenNoChange: true, processDetails, cancellationToken).ConfigureAwait(false) &&
+                        processDetails?.AccessDenied == true)
+                    {
+                        styleOrPosAccessDenied = true;
+                    }
+
+                    ApplyTopMostIfRequested(targetWindow, favDetails, includeFrameChanged: false, processDetails, ref styleOrPosAccessDenied);
+                    FinalizeWindowPresentation(targetWindow, favDetails, shouldAutoMaximize, styleOrPosAccessDenied, processDetails);
+                }
+                else
+                {
+                    if (!await ApplyTargetGeometryAsync(targetWindow, targetFrame, favDetails, isFullScreenTarget, flushFrameChangedWhenNoChange: false, processDetails, cancellationToken).ConfigureAwait(false) &&
+                        processDetails?.AccessDenied == true)
+                    {
+                        styleOrPosAccessDenied = true;
+                    }
+
+                    ApplyTopMostIfRequested(targetWindow, favDetails, includeFrameChanged: true, processDetails, ref styleOrPosAccessDenied);
+
+                    if (!styleOrPosAccessDenied && !cancellationToken.IsCancellationRequested)
+                    {
+                        await TaskUtilities.WaitAndStartTaskAsync(() =>
+                        {
+                            if (cancellationToken.IsCancellationRequested || !Native.IsWindow(targetWindow))
+                            {
+                                return;
+                            }
+
+                            try
+                            {
+                                if (!ApplyBorderlessStyles(targetWindow, styleNewWindowStandard, styleNewWindowExtended, processDetails))
+                                {
+                                    styleOrPosAccessDenied = true;
+                                }
+
+                                if (!styleOrPosAccessDenied &&
+                                    !TrySetWindowPos(
+                                        targetWindow,
+                                        IntPtr.Zero,
+                                        0,
+                                        0,
+                                        0,
+                                        0,
+                                        SetWindowPosFlags.FrameChanged | SetWindowPosFlags.NoMove | SetWindowPosFlags.NoSize |
+                                        SetWindowPosFlags.NoZOrder | SetWindowPosFlags.NoOwnerZOrder | SetWindowPosFlags.NoSendChanging,
+                                        processDetails) &&
+                                    processDetails?.AccessDenied == true)
+                                {
+                                    styleOrPosAccessDenied = true;
+                                }
+
+                                FinalizeWindowPresentation(targetWindow, favDetails, shouldAutoMaximize, styleOrPosAccessDenied, processDetails);
+                            }
+                            catch (Win32Exception ex)
+                            {
+                                MarkAccessDeniedIfNeeded(ex, processDetails);
+                                styleOrPosAccessDenied = true;
+                            }
+                        }, 4, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Win32Exception ex)
+            {
+                MarkAccessDeniedIfNeeded(ex, processDetails);
+                styleOrPosAccessDenied = true;
+            }
+
+            if (processDetails != null &&
+                !cancellationToken.IsCancellationRequested &&
+                !styleOrPosAccessDenied &&
+                !processDetails.AccessDenied &&
+                Native.IsWindow(targetWindow))
             {
                 processDetails.MadeBorderless = true;
                 processDetails.MadeBorderlessAttempts++;
             }
         }
 
-        private static async Task MakeWindowBorderlessDelayed(ProcessDetails processDetails, Form frmMain,
-            IntPtr targetWindow, Rectangle targetFrame, Favorite favDetails)
+        private static void RemoveWindowMenusIfConfigured(IntPtr targetWindow, Favorite favDetails)
         {
-            // Automatically match a window to favorite details, if that information is available.
-            // Note: if one is not available, the default settings will be used as a new Favorite() object.
-
-            // Automatically match this window to a process
-
-            // Failsafe to prevent rapid switching, but also allow a few changes to the window handle (to be persistent)
-            if (processDetails != null)
+            if (!favDetails.RemoveMenus)
             {
-                if (processDetails.MadeBorderless)
-                {
-                    if (processDetails.MadeBorderlessAttempts > 3 || ! await processDetails.WindowHasTargetableStyles())
-                    {
-                        return;
-                    }
-                }
+                return;
             }
 
-            // If no target frame was specified, assume the entire space on the primary screen
-            if (targetFrame.Width == 0 || targetFrame.Height == 0)
-            {
-                targetFrame = Screen.FromHandle(targetWindow).Bounds;
-            }
-
-            // Get window styles
-            var styleCurrentWindowStandard = Native.GetWindowLong(targetWindow, WindowLongIndex.Style);
-            var styleCurrentWindowExtended = Native.GetWindowLong(targetWindow, WindowLongIndex.ExtendedStyle);
-
-            // Compute new styles (XOR of the inverse of all the bits to filter)
-            var styleNewWindowStandard =
-                styleCurrentWindowStandard
-                & ~(
-                    WindowStyleFlags.Caption // composite of Border and DialogFrame
-                    // | WindowStyleFlags.Border
-                    //| WindowStyleFlags.DialogFrame                  
-                    | WindowStyleFlags.ThickFrame
-                    | WindowStyleFlags.OverlappedWindow
-                    | WindowStyleFlags.SystemMenu
-                    | WindowStyleFlags.MaximizeBox // same as TabStop
-                    | WindowStyleFlags.MinimizeBox // same as Group
-                );
-
-            var styleNewWindowExtended =
-                styleCurrentWindowExtended
-                & ~(
-                    WindowStyleFlags.ExtendedDlgModalFrame
-                    | WindowStyleFlags.ExtendedComposited
-                    | WindowStyleFlags.ExtendedWindowEdge
-                    | WindowStyleFlags.ExtendedClientEdge
-                    | WindowStyleFlags.ExtendedLayered
-                    | WindowStyleFlags.ExtendedStaticEdge
-                    | WindowStyleFlags.ExtendedToolWindow
-                    | WindowStyleFlags.ExtendedAppWindow
-                );
-
-            // Should have process details by now
-            if (processDetails != null)
-            {
-                // Save original details on this window so that we have a chance at undoing the process
-                processDetails.OriginalStyleFlagsStandard = styleCurrentWindowStandard;
-                processDetails.OriginalStyleFlagsExtended = styleCurrentWindowExtended;
-                Native.GetWindowRect(processDetails.WindowHandle, out Native.Rect rect_temp);
-                processDetails.OriginalLocation = new Rectangle(rect_temp.Left, rect_temp.Top,
-                    rect_temp.Right - rect_temp.Left, rect_temp.Bottom - rect_temp.Top);
-            }
-
-            // remove the menu and menuitems and force a redraw
-
-            // unfortunately, menus can't be re-added easily so they aren't removed by default anymore
             var menuHandle = Native.GetMenu(targetWindow);
             if (menuHandle != IntPtr.Zero)
             {
                 var menuItemCount = Native.GetMenuItemCount(menuHandle);
-
                 for (var i = 0; i < menuItemCount; i++)
                 {
                     Native.RemoveMenu(menuHandle, 0, MenuFlags.ByPosition | MenuFlags.Remove);
@@ -294,328 +512,463 @@ namespace BorderlessGaming.Logic.Windows
 
                 Native.DrawMenuBar(targetWindow);
             }
+        }
 
-
-            // auto-hide the Windows taskbar (do this before resizing the window)
-            if (favDetails.HideWindowsTaskbar)
+        private static bool ApplyBorderlessStyles(
+            IntPtr targetWindow,
+            WindowStyleFlags styleNewWindowStandard,
+            WindowStyleFlags styleNewWindowExtended,
+            ProcessDetails processDetails)
+        {
+            bool denied = false;
+            if (!TrySetWindowLong(targetWindow, WindowLongIndex.Style, styleNewWindowStandard, processDetails) &&
+                processDetails?.AccessDenied == true)
             {
-                Native.ShowWindow(frmMain.Handle, WindowShowStyle.ShowNoActivate);
-                if (frmMain.WindowState == FormWindowState.Minimized)
-                {
-                    frmMain.WindowState = FormWindowState.Normal;
-                }
-
-                ToggleWindowsTaskbarVisibility(Boolstate.False);
+                denied = true;
             }
 
-            // auto-hide the mouse cursor
-            if (favDetails.HideMouseCursor)
+            if (!TrySetWindowLong(targetWindow, WindowLongIndex.ExtendedStyle, styleNewWindowExtended, processDetails) &&
+                processDetails?.AccessDenied == true)
             {
-                ToggleMouseCursorVisibility(frmMain, Boolstate.False);
+                denied = true;
             }
 
+            return !denied;
+        }
 
-            // update window position
+        private static async Task<bool> ApplyTargetGeometryAsync(
+            IntPtr targetWindow,
+            Rectangle targetFrame,
+            Favorite favDetails,
+            bool isFullScreenTarget,
+            bool flushFrameChangedWhenNoChange,
+            ProcessDetails processDetails,
+            CancellationToken cancellationToken)
+        {
             if (favDetails.Size != FavoriteSize.NoChange)
             {
-                if (favDetails.Size == FavoriteSize.FullScreen || favDetails.PositionW == 0 ||
-                    favDetails.PositionH == 0)
-                {
-                    // Set the window size to the biggest possible, using bounding adjustments
-                    Native.SetWindowPos
-                    (
-                        targetWindow,
-                        0,
-                        targetFrame.X + favDetails.OffsetL,
-                        targetFrame.Y + favDetails.OffsetT,
-                        targetFrame.Width - favDetails.OffsetL + favDetails.OffsetR,
-                        targetFrame.Height - favDetails.OffsetT + favDetails.OffsetB,
-                        SetWindowPosFlags.FrameChanged | SetWindowPosFlags.ShowWindow |
-                        SetWindowPosFlags.NoOwnerZOrder | SetWindowPosFlags.NoSendChanging
-                    );
-                }
-                else
-                {
-                    // Set the window size to the exact position specified by the user
-                    Native.SetWindowPos
-                    (
-                        targetWindow,
-                        0,
+                Rectangle targetRect = isFullScreenTarget
+                    ? DpiHelper.ComputeBorderlessTargetRect(
+                        targetFrame,
+                        favDetails.OffsetL,
+                        favDetails.OffsetT,
+                        favDetails.OffsetR,
+                        favDetails.OffsetB)
+                    : new Rectangle(
                         favDetails.PositionX,
                         favDetails.PositionY,
                         favDetails.PositionW,
-                        favDetails.PositionH,
-                        SetWindowPosFlags.FrameChanged | SetWindowPosFlags.ShowWindow |
-                        SetWindowPosFlags.NoOwnerZOrder | SetWindowPosFlags.NoSendChanging
-                    );
+                        favDetails.PositionH);
+
+                if (targetRect.Width > 0 && targetRect.Height > 0)
+                {
+                    return await ApplyWindowRectMixedDpiSafeAsync(targetWindow, targetRect, processDetails, cancellationToken)
+                        .ConfigureAwait(false);
                 }
+
+                return true;
             }
 
-            // Set topmost
-            if (favDetails.TopMost)
+            if (!flushFrameChangedWhenNoChange)
             {
-                Native.SetWindowPos
-                (
-                    targetWindow,
-                    Native.HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SetWindowPosFlags.FrameChanged | SetWindowPosFlags.ShowWindow | SetWindowPosFlags.NoMove |
-                    SetWindowPosFlags.NoSize | SetWindowPosFlags.NoSendChanging
-                );
+                return true;
             }
-            //wait before applying styles
-            await TaskUtilities.WaitAndStartTaskAsync(() =>
+
+            return TrySetWindowPos(
+                targetWindow,
+                IntPtr.Zero,
+                0,
+                0,
+                0,
+                0,
+                SetWindowPosFlags.FrameChanged | SetWindowPosFlags.NoMove | SetWindowPosFlags.NoSize |
+                SetWindowPosFlags.NoZOrder | SetWindowPosFlags.NoOwnerZOrder | SetWindowPosFlags.NoSendChanging,
+                processDetails);
+        }
+
+        public static bool ShouldAutoMaximize(Favorite favDetails)
+        {
+            if (favDetails == null || favDetails.Size != FavoriteSize.FullScreen || !favDetails.ShouldMaximize)
             {
-                Native.SetWindowLong(targetWindow, WindowLongIndex.Style, styleNewWindowStandard);
-                Native.SetWindowLong(targetWindow, WindowLongIndex.ExtendedStyle, styleNewWindowExtended);
-            }, 4);
+                return false;
+            }
+
+            bool hasOffsets = favDetails.OffsetL != 0 ||
+                              favDetails.OffsetT != 0 ||
+                              favDetails.OffsetR != 0 ||
+                              favDetails.OffsetB != 0;
+            return !hasOffsets;
         }
 
-
-        /// <summary>
-        ///     Check if a window class contains Unreal because it differs per game.
-        /// </summary>
-        /// <param name="handle"></param>
-        /// <returns></returns>
-        private static bool IsUnreal(IntPtr handle)
+        private static void ApplyTopMostIfRequested(
+            IntPtr targetWindow,
+            Favorite favDetails,
+            bool includeFrameChanged,
+            ProcessDetails processDetails,
+            ref bool styleOrPosAccessDenied)
         {
-            return Native.GetWindowClassName(handle).ToLower().Contains("unreal");
-        }
-
-        private static bool NeedsDelay(IntPtr handle)
-        {
-            //other game engines
-            var classNames = new List<string> {"YYGameMakerYY"};
-            var className = Native.GetWindowClassName(handle);
-            return IsUnreal(handle) || classNames.Any(name => name.Equals(className));
-        }
-
-        public static void RestoreWindow(ProcessDetails pd)
-        {
-            if (pd == null || !pd.MadeBorderless || pd.OriginalStyleFlagsStandard == 0)
+            if (favDetails == null || styleOrPosAccessDenied)
             {
                 return;
             }
 
-            Native.SetWindowLong(pd.WindowHandle, WindowLongIndex.Style, pd.OriginalStyleFlagsStandard);
-            Native.SetWindowLong(pd.WindowHandle, WindowLongIndex.ExtendedStyle, pd.OriginalStyleFlagsExtended);
-            Native.SetWindowPos(pd.WindowHandle, IntPtr.Zero, pd.OriginalLocation.X, pd.OriginalLocation.Y,
-                pd.OriginalLocation.Width, pd.OriginalLocation.Height,
-                SetWindowPosFlags.ShowWindow | SetWindowPosFlags.NoZOrder);
-            Native.SetWindowPos(pd.WindowHandle, Native.HWND_NOTTOPMOST, 0, 0, 0, 0,
-                SetWindowPosFlags.NoActivate | SetWindowPosFlags.NoMove | SetWindowPosFlags.NoSize);
-            pd.MadeBorderless = false;
-            pd.MadeBorderlessAttempts = 0;
+            if (favDetails.TopMost)
+            {
+                SetWindowPosFlags flags = SetWindowPosFlags.ShowWindow |
+                                          SetWindowPosFlags.NoMove |
+                                          SetWindowPosFlags.NoSize |
+                                          SetWindowPosFlags.NoSendChanging;
+                if (includeFrameChanged)
+                {
+                    flags |= SetWindowPosFlags.FrameChanged;
+                }
+
+                if (!TrySetWindowPos(targetWindow, Native.HWND_TOPMOST, 0, 0, 0, 0, flags, processDetails) &&
+                    processDetails?.AccessDenied == true)
+                {
+                    styleOrPosAccessDenied = true;
+                }
+
+                return;
+            }
+
+            if ((Native.GetWindowLong(targetWindow, WindowLongIndex.ExtendedStyle) & WindowStyleFlags.ExtendedTopmost) != 0)
+            {
+                SetWindowPosFlags flags = SetWindowPosFlags.NoActivate |
+                                          SetWindowPosFlags.NoMove |
+                                          SetWindowPosFlags.NoSize |
+                                          SetWindowPosFlags.NoSendChanging;
+                if (includeFrameChanged)
+                {
+                    flags |= SetWindowPosFlags.FrameChanged;
+                }
+
+                if (!TrySetWindowPos(targetWindow, Native.HWND_NOTTOPMOST, 0, 0, 0, 0, flags, processDetails) &&
+                    processDetails?.AccessDenied == true)
+                {
+                    styleOrPosAccessDenied = true;
+                }
+            }
+        }
+
+        private static void FinalizeWindowPresentation(
+            IntPtr targetWindow,
+            Favorite favDetails,
+            bool shouldAutoMaximize,
+            bool styleOrPosAccessDenied,
+            ProcessDetails processDetails)
+        {
+            if (styleOrPosAccessDenied)
+            {
+                return;
+            }
+
+            if (shouldAutoMaximize)
+            {
+                Native.ShowWindow(targetWindow, WindowShowStyle.Maximize);
+            }
+
+            if (favDetails.ClipCursor && Native.GetForegroundWindow() == targetWindow)
+            {
+                ApplyCursorClip(targetWindow, true, processDetails);
+            }
+        }
+
+        private static void MarkAccessDeniedIfNeeded(Win32Exception ex, ProcessDetails processDetails)
+        {
+            if (Uac.IsAccessDeniedException(ex) && processDetails != null)
+            {
+                processDetails.AccessDenied = true;
+                processDetails.NoAccess = true;
+            }
+        }
+
+        private static bool NeedsDelay(IntPtr handle)
+        {
+            string className = Native.GetWindowClassName(handle);
+            if (string.IsNullOrEmpty(className))
+            {
+                return false;
+            }
+
+            return className.IndexOf("unreal", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   string.Equals(className, "YYGameMakerYY", StringComparison.Ordinal);
+        }
+
+        public static void RestoreWindow(ProcessDetails pd)
+        {
+            if (pd == null || !pd.MadeBorderless || (!pd.HasSavedOriginalState && pd.OriginalStyleFlagsStandard == 0))
+            {
+                return;
+            }
+
+            IntPtr hwnd = pd.WindowHandle;
+            if (hwnd == IntPtr.Zero || !Native.IsWindow(hwnd))
+            {
+                return;
+            }
+
+            bool restoreAccessDenied = false;
+            try
+            {
+                Native.ShowWindow(hwnd, WindowShowStyle.Restore);
+                if (!TrySetWindowLong(hwnd, WindowLongIndex.Style, pd.OriginalStyleFlagsStandard, pd) && pd.AccessDenied)
+                {
+                    restoreAccessDenied = true;
+                }
+                if (!TrySetWindowLong(hwnd, WindowLongIndex.ExtendedStyle, pd.OriginalStyleFlagsExtended, pd) && pd.AccessDenied)
+                {
+                    restoreAccessDenied = true;
+                }
+
+                bool hasOriginalLocation = pd.OriginalLocation.Width > 0 && pd.OriginalLocation.Height > 0;
+                SetWindowPosFlags posFlags = SetWindowPosFlags.FrameChanged | SetWindowPosFlags.ShowWindow | SetWindowPosFlags.NoZOrder;
+                if (!hasOriginalLocation)
+                {
+                    posFlags |= SetWindowPosFlags.NoMove | SetWindowPosFlags.NoSize;
+                }
+
+                if (!TrySetWindowPos(
+                        hwnd,
+                        IntPtr.Zero,
+                        pd.OriginalLocation.X,
+                        pd.OriginalLocation.Y,
+                        pd.OriginalLocation.Width,
+                        pd.OriginalLocation.Height,
+                        posFlags,
+                        pd) &&
+                    pd.AccessDenied)
+                {
+                    restoreAccessDenied = true;
+                }
+                if (!TrySetWindowPos(hwnd, Native.HWND_NOTTOPMOST, 0, 0, 0, 0,
+                        SetWindowPosFlags.NoActivate | SetWindowPosFlags.NoMove | SetWindowPosFlags.NoSize, pd) &&
+                    pd.AccessDenied)
+                {
+                    restoreAccessDenied = true;
+                }
+            }
+            catch (Win32Exception ex)
+            {
+                MarkAccessDeniedIfNeeded(ex, pd);
+                restoreAccessDenied = true;
+            }
+
+            if (!restoreAccessDenied && !pd.AccessDenied)
+            {
+                pd.MadeBorderless = false;
+                pd.MadeBorderlessAttempts = 0;
+                pd.HasSavedOriginalState = false;
+            }
+
+            if (IsCursorClippedByProfile)
+            {
+                ReleaseCursorClip();
+            }
         }
 
         public static void ToggleWindowsTaskbarVisibility(Boolstate forced = Boolstate.Indeterminate)
         {
-            try
+            lock (_taskbarLock)
             {
-                var hTaskBar = Native.FindWindow("Shell_TrayWnd", null);
-
-                if (hTaskBar.ToInt32() == Native.INVALID_HANDLE_VALUE || hTaskBar == IntPtr.Zero)
+                try
                 {
-                    return;
-                }
-
-                var TaskBarIsCurrentlyVisible = Native.IsWindowVisible(hTaskBar);
-                var wantToMakeWindowsTaskbarVisible = forced == Boolstate.True
-                    ? true
-                    : forced ==Boolstate.False
-                        ? false
-                        : !TaskBarIsCurrentlyVisible;
-
-                // For forced modes, if the taskbar is already visible and we're requesting to show it, then do nothing
-                if (wantToMakeWindowsTaskbarVisible && TaskBarIsCurrentlyVisible)
-                {
-                    return;
-                }
-
-                // For forced modes, if the taskbar is already hidden and we're requesting to hide it, then do nothing
-                if (!wantToMakeWindowsTaskbarVisible && !TaskBarIsCurrentlyVisible)
-                {
-                    return;
-                }
-
-                // If we're hiding the taskbar, let's take some notes on the original screen desktop work areas
-                if (!wantToMakeWindowsTaskbarVisible)
-                {
-                    foreach (var screen in Screen.AllScreens)
+                    var hTaskBar = Native.FindWindow("Shell_TrayWnd", null);
+                    if (hTaskBar == new IntPtr(Native.INVALID_HANDLE_VALUE) || hTaskBar == IntPtr.Zero)
                     {
-                        var osi = new OriginalScreenInfo();
-                        osi.Screen = screen;
-                        osi.Workarea = new Native.Rect();
-                        osi.Workarea.Left = screen.WorkingArea.Left;
-                        osi.Workarea.Top = screen.WorkingArea.Top;
-                        osi.Workarea.Right = screen.WorkingArea.Right;
-                        osi.Workarea.Bottom = screen.WorkingArea.Bottom;
-                        OriginalScreens.Add(osi);
-                    }
-                }
-
-                // Show or hide the Windows taskbar
-                Native.ShowWindow(hTaskBar,
-                    wantToMakeWindowsTaskbarVisible ? WindowShowStyle.ShowNoActivate : WindowShowStyle.Hide);
-
-                // Keep track of the taskbar state so we don't let the user accidentally close Borderless Gaming
-                WindowsTaskbarIsHidden = !wantToMakeWindowsTaskbarVisible;
-
-                if (wantToMakeWindowsTaskbarVisible)
-                {
-                    // If we're showing the taskbar, let's restore the original screen desktop work areas...
-                    foreach (var osi in OriginalScreens)
-                    {
-                        Native.SystemParametersInfo(SPI.SPI_SETWORKAREA, 0, ref osi.Workarea, SPIF.SPIF_SENDCHANGE);
+                        return;
                     }
 
-                    // ...and then forget them (we don't need them anymore)
-                    OriginalScreens.Clear();
+                    var taskBarIsCurrentlyVisible = Native.IsWindowVisible(hTaskBar);
+                    var wantToMakeWindowsTaskbarVisible = forced == Boolstate.True
+                        ? true
+                        : forced == Boolstate.False
+                            ? false
+                            : !taskBarIsCurrentlyVisible;
 
-                    // And we need to redraw the system tray in case tray icons from other applications did something while the
-                    // taskbar was hidden.  Simulating mouse movement over the system tray seems to be the best way to get this
-                    // done.
-                    RedrawWindowsSystemTrayArea();
-                }
-                else
-                {
-                    // If we're hiding the taskbar, let's set the screen desktop work area over the entire screen so that 
-                    // maximizing windows works as expected.
-                    foreach (var osi in OriginalScreens)
+                    if (wantToMakeWindowsTaskbarVisible && taskBarIsCurrentlyVisible && HiddenSecondaryTaskbars.Count == 0)
                     {
-                        var rect = new Native.Rect();
-                        rect.Left = osi.Screen.Bounds.Left;
-                        rect.Top = osi.Screen.Bounds.Top;
-                        rect.Right = osi.Screen.Bounds.Right;
-                        rect.Bottom = osi.Screen.Bounds.Bottom;
-                        Native.SystemParametersInfo(SPI.SPI_SETWORKAREA, 0, ref rect, SPIF.SPIF_SENDCHANGE);
+                        Volatile.Write(ref WindowsTaskbarIsHidden, false);
+                        return;
+                    }
 
-                        // Note: WinAPI SystemParametersInfo() will automatically determine which screen by the rectangle we pass in.
-                        //       (it's not possible to specify which screen we're referring to directly)
+                    if (!wantToMakeWindowsTaskbarVisible && !taskBarIsCurrentlyVisible)
+                    {
+                        Volatile.Write(ref WindowsTaskbarIsHidden, true);
+                        return;
+                    }
+
+                    if (!wantToMakeWindowsTaskbarVisible)
+                    {
+                        RegisterFailSafe();
+                        OriginalScreens.Clear();
+                        foreach (var monitor in DpiHelper.GetAllPhysicalMonitors())
+                        {
+                            OriginalScreens.Add(new OriginalScreenInfo
+                            {
+                                Bounds = monitor.Bounds,
+                                Workarea = new Native.Rect(monitor.WorkArea)
+                            });
+                        }
+
+                        HiddenSecondaryTaskbars.Clear();
+                        IntPtr secondary = IntPtr.Zero;
+                        while ((secondary = Native.FindWindowEx(IntPtr.Zero, secondary, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
+                        {
+                            if (Native.IsWindowVisible(secondary))
+                            {
+                                HiddenSecondaryTaskbars.Add(secondary);
+                            }
+                        }
+                    }
+
+                    Native.ShowWindow(hTaskBar,
+                        wantToMakeWindowsTaskbarVisible ? WindowShowStyle.ShowNoActivate : WindowShowStyle.Hide);
+
+                    foreach (IntPtr sec in HiddenSecondaryTaskbars)
+                    {
+                        if (sec != IntPtr.Zero && Native.IsWindow(sec))
+                        {
+                            Native.ShowWindow(sec,
+                                wantToMakeWindowsTaskbarVisible ? WindowShowStyle.ShowNoActivate : WindowShowStyle.Hide);
+                        }
+                    }
+
+                    Volatile.Write(ref WindowsTaskbarIsHidden, !wantToMakeWindowsTaskbarVisible);
+
+                    if (wantToMakeWindowsTaskbarVisible)
+                    {
+                        foreach (var osi in OriginalScreens)
+                        {
+                            Native.SystemParametersInfo(SPI.SPI_SETWORKAREA, 0, ref osi.Workarea, SPIF.SPIF_SENDCHANGE);
+                        }
+
+                        OriginalScreens.Clear();
+                        HiddenSecondaryTaskbars.Clear();
+                    }
+                    else
+                    {
+                        foreach (var osi in OriginalScreens)
+                        {
+                            var rect = new Native.Rect(osi.Bounds);
+                            Native.SystemParametersInfo(SPI.SPI_SETWORKAREA, 0, ref rect, SPIF.SPIF_SENDCHANGE);
+                        }
                     }
                 }
-            }
-            catch
-            {
+                catch
+                {
+                    // Ignored
+                }
             }
         }
 
         public static void ToggleMouseCursorVisibility(Form frmMain,
             Boolstate forced = Boolstate.Indeterminate)
         {
-            if (forced == Boolstate.True && !MouseCursorIsHidden ||
-                forced == Boolstate.False && MouseCursorIsHidden)
+            lock (_cursorLock)
             {
-                return;
-            }
+                bool currentlyHidden = Volatile.Read(ref MouseCursorIsHidden);
+                if ((forced == Boolstate.True && !currentlyHidden) ||
+                    (forced == Boolstate.False && currentlyHidden))
+                {
+                    return;
+                }
 
-            if (forced == Boolstate.True || MouseCursorIsHidden)
-            {
-                Native.SetSystemCursor(hCursorOriginal, OCR_SYSTEM_CURSORS.OCR_NORMAL);
-                Native.DestroyIcon(hCursorOriginal);
-                hCursorOriginal = IntPtr.Zero;
+                if (forced == Boolstate.True || currentlyHidden)
+                {
+                    bool restored = false;
+                    if (hCursorOriginal != IntPtr.Zero)
+                    {
+                        if (Native.SetSystemCursor(hCursorOriginal, OCR_SYSTEM_CURSORS.OCR_NORMAL))
+                        {
+                            restored = true;
+                        }
+                        else
+                        {
+                            Native.DestroyIcon(hCursorOriginal);
+                        }
 
-                MouseCursorIsHidden = false;
-            }
-            else
-            {
+                        hCursorOriginal = IntPtr.Zero;
+                    }
+
+                    if (!restored)
+                    {
+                        Native.SystemParametersInfo(SPI.SPI_SETCURSORS, 0, IntPtr.Zero, SPIF.None);
+                    }
+
+                    Volatile.Write(ref MouseCursorIsHidden, false);
+                    return;
+                }
+
                 string fileName = null;
-
                 try
                 {
-                    hCursorOriginal = frmMain.Cursor.CopyHandle();
+                    RegisterFailSafe();
+                    hCursorOriginal = Cursors.Default.CopyHandle();
 
                     if (curInvisibleCursor == null)
                     {
-                        // Can't load from a memory stream because the constructor new Cursor() does not accept animated or non-monochrome cursors
-                        fileName = Path.GetTempPath() + Guid.NewGuid() + ".cur";
-
+                        fileName = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".cur");
                         using (var fileStream = File.Open(fileName, FileMode.Create))
+                        using (var ms = new MemoryStream(Resources.blank))
                         {
-                            using (var ms = new MemoryStream(Resources.blank))
-                            {
-                                ms.WriteTo(fileStream);
-                            }
-
+                            ms.WriteTo(fileStream);
                             fileStream.Flush();
-                            fileStream.Close();
                         }
 
-                        curInvisibleCursor = new Cursor(Native.LoadCursorFromFile(fileName));
+                        IntPtr loadedCursor = Native.LoadCursorFromFile(fileName);
+                        if (loadedCursor == IntPtr.Zero)
+                        {
+                            throw new InvalidOperationException("Failed to load blank cursor.");
+                        }
+
+                        curInvisibleCursor = new Cursor(loadedCursor);
                     }
 
-                    Native.SetSystemCursor(curInvisibleCursor.CopyHandle(), OCR_SYSTEM_CURSORS.OCR_NORMAL);
+                    IntPtr blankCopy = curInvisibleCursor.CopyHandle();
+                    if (!Native.SetSystemCursor(blankCopy, OCR_SYSTEM_CURSORS.OCR_NORMAL))
+                    {
+                        Native.DestroyIcon(blankCopy);
+                        throw new InvalidOperationException("Failed to set blank system cursor.");
+                    }
 
-                    MouseCursorIsHidden = true;
+                    Volatile.Write(ref MouseCursorIsHidden, true);
                 }
                 catch
                 {
-                    // swallow exception and assume cursor set failed
+                    if (hCursorOriginal != IntPtr.Zero)
+                    {
+                        Native.DestroyIcon(hCursorOriginal);
+                        hCursorOriginal = IntPtr.Zero;
+                    }
+
+                    Native.SystemParametersInfo(SPI.SPI_SETCURSORS, 0, IntPtr.Zero, SPIF.None);
+                    Volatile.Write(ref MouseCursorIsHidden, false);
                 }
                 finally
                 {
-                    try
+                    if (!string.IsNullOrEmpty(fileName))
                     {
-                        if (!string.IsNullOrEmpty(fileName))
+                        try
                         {
                             if (File.Exists(fileName))
                             {
                                 File.Delete(fileName);
                             }
                         }
+                        catch
+                        {
+                            // Ignored
+                        }
                     }
-                    catch
-                    {
-                    }
                 }
-            }
-        }
-
-        private static void RedrawWindowsSystemTrayArea()
-        {
-            try
-            {
-                // Windows XP and earlier
-                var hNotificationArea = Native.FindWindowEx
-                (
-                    Native.FW(Native.FW(Native.FW(IntPtr.Zero, "Shell_TrayWnd"), "TrayNotifyWnd"), "SysPager"),
-                    IntPtr.Zero,
-                    "ToolbarWindow32",
-                    "User Promoted Notification Area"
-                );
-
-                if (hNotificationArea == IntPtr.Zero || hNotificationArea.ToInt32() == Native.INVALID_HANDLE_VALUE)
-                {
-                    return;
-                }
-
-                // Get the notification bounds
-                var rect = new Native.Rect();
-                Native.GetClientRect(hNotificationArea, ref rect);
-
-                // Wiggle the mouse over the notification area
-                // Note: this doesn't actually move the mouse cursor on the screen -- this just sends a message to the system tray window
-                //       that mouse movement occurred over it, forcing it to refresh.  Sending messages asking for a repaint or invalidated
-                //       area don't work, but this does.
-                for (uint x = 0; x < rect.Right; x += 5)
-                for (uint y = 0; y < rect.Bottom; y += 5)
-                {
-                    Native.SendMessage(hNotificationArea, Native.WM_MOUSEMOVE, 0, (y << 16) | x);
-                }
-            }
-            catch
-            {
-                // ignored
             }
         }
 
         private class OriginalScreenInfo
         {
-            public Screen Screen;
-            public Native.Rect Workarea; // with Windows taskbar
+            public Rectangle Bounds;
+            public Native.Rect Workarea;
         }
     }
 }
