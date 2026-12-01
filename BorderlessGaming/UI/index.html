@@ -1,0 +1,207 @@
+<!-- Copyright (c) 2026 EmikoTabaka — Borderless Gaming Modern (.NET 8 x64 fork, GNU GPLv2) -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Borderless Gaming Modern</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Custom Window Titlebar -->
+    <header class="titlebar" id="titlebar">
+      <div class="titlebar-left" id="titlebarDrag">
+        <span class="app-title">Borderless Gaming Modern</span>
+        <span class="admin-badge hidden" id="adminBadge" data-i18n="window.adminBadge">ADMIN</span>
+      </div>
+      <div class="window-controls">
+        <button class="win-btn" id="btnMinimize" title="Minimize" aria-label="Minimize" data-i18n-title="window.minimize" data-i18n-aria-label="window.minimize">
+          <svg width="11" height="11" viewBox="0 0 11 11"><path d="M1 5.5H10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+        </button>
+        <button class="win-btn" id="btnMaximize" title="Maximize" aria-label="Maximize" data-i18n-title="window.maximize" data-i18n-aria-label="window.maximize">
+          <svg width="10" height="10" viewBox="0 0 10 10"><rect x="1" y="1" width="8" height="8" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+        </button>
+        <button class="win-btn win-close" id="btnClose" title="Close" aria-label="Close" data-i18n-title="window.close" data-i18n-aria-label="window.close">
+          <svg width="11" height="11" viewBox="0 0 11 11"><path d="M2 2L9 9M9 2L2 9" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Top Header Bar -->
+    <section class="top-header">
+      <div class="top-header-left">
+        <div class="social-pills">
+          <button class="pill-btn" id="btnGithub" type="button" title="https://github.com/EmikoTabaka/BorderlessGaming-Modern">
+            <svg class="pill-icon" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/>
+            </svg>
+            <span data-i18n="header.github">GitHub</span>
+          </button>
+          <button class="pill-btn" id="btnSteam" type="button">
+            <svg class="pill-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="6" y1="12" x2="10" y2="12"></line>
+              <line x1="8" y1="10" x2="8" y2="14"></line>
+              <line x1="15" y1="13" x2="15.01" y2="13"></line>
+              <line x1="18" y1="11" x2="18.01" y2="11"></line>
+              <rect x="2" y="6" width="20" height="12" rx="4"></rect>
+            </svg>
+            <span data-i18n="header.scanGames">Scan Installed Games</span>
+          </button>
+        </div>
+        <div class="build-meta-row">
+          <div class="build-version" id="buildVersion">v1.0.0 (x64)</div>
+          <button class="update-pill hidden" id="updateAvailablePill" type="button"></button>
+        </div>
+      </div>
+
+      <div class="top-header-right">
+        <button class="square-icon-btn" id="btnHelp" title="Help &amp; Shortcuts" aria-label="Help" data-i18n-title="header.helpTitle" data-i18n-aria-label="header.helpAria">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9"></circle>
+            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+            <line x1="12" y1="17" x2="12.01" y2="17"></line>
+          </svg>
+        </button>
+        <button class="square-icon-btn" id="btnSettings" title="Global Settings" aria-label="Settings" data-i18n-title="header.settingsTitle" data-i18n-aria-label="header.settingsAria">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/>
+          </svg>
+        </button>
+      </div>
+    </section>
+
+    <!-- UIPI Elevated Process Warning Banner -->
+    <div class="uipi-banner hidden" id="uipiWarningBanner" role="status">
+      <span class="uipi-banner-text" data-i18n="uipi.bannerText">Elevated administrator applications detected — Windows blocks modifying their windows.</span>
+      <button class="btn-amber" id="btnBannerRestartAdmin" type="button" data-i18n="uipi.restartAdmin">Restart as Administrator</button>
+    </div>
+
+    <!-- Main Two-Column Split Workspace -->
+    <main class="workspace-card">
+      <!-- Left Column: Running Applications -->
+      <div class="workspace-col left-col">
+        <div class="apps-header">
+          <div class="apps-title-group">
+            <h2 class="profiles-title" data-i18n="apps.sectionTitle">Running Windows</h2>
+            <span class="apps-count-badge" id="appsCountBadge">0</span>
+          </div>
+          <span class="apps-live-hint" data-i18n="apps.liveHint" data-i18n-title="apps.liveHint" title="Live process (.exe) &amp; window title">Live process (.exe) &amp; window title</span>
+        </div>
+        <div class="col-toolbar">
+          <div class="search-box">
+            <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="7"></circle>
+              <line x1="20" y1="20" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input type="text" id="searchInput" placeholder="Search applications..." data-i18n-placeholder="apps.searchPlaceholder" autocomplete="off" spellcheck="false" />
+            <button class="search-clear-btn hidden" id="btnClearSearch" type="button" title="Clear" aria-label="Clear">×</button>
+          </div>
+          <button class="toolbar-icon-btn" id="btnRefresh" title="Refresh Applications" aria-label="Refresh Applications" data-i18n-title="apps.refreshTitle" data-i18n-aria-label="apps.refreshTitle">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+              <polyline points="21 3 21 9 15 9"></polyline>
+            </svg>
+          </button>
+          <button class="toolbar-icon-btn" id="btnAppsOverflow" title="More Tools" aria-label="More Tools" aria-haspopup="menu" aria-expanded="false" data-i18n-title="apps.moreToolsTitle" data-i18n-aria-label="apps.moreToolsTitle">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+              <circle cx="12" cy="5" r="1.8"></circle>
+              <circle cx="12" cy="12" r="1.8"></circle>
+              <circle cx="12" cy="19" r="1.8"></circle>
+            </svg>
+          </button>
+        </div>
+
+        <div class="scroll-list" id="processList"></div>
+      </div>
+
+      <!-- Center Vertical Divider -->
+      <div class="workspace-divider"></div>
+
+      <!-- Right Column: Profiles & Per-Game Settings -->
+      <div class="workspace-col right-col">
+        <div class="profiles-header">
+          <h2 class="profiles-title" data-i18n="profiles.title">Profiles</h2>
+          <button class="import-btn" id="btnImportProfile" type="button">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"></path>
+              <polyline points="10 17 15 12 10 7"></polyline>
+              <line x1="15" y1="12" x2="3" y2="12"></line>
+            </svg>
+            <span data-i18n="profiles.importBtn">Import Profile</span>
+          </button>
+        </div>
+
+        <div class="scroll-list" id="profilesList"></div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Floating Process Context Menu -->
+  <div class="context-menu hidden" id="processContextMenu" role="menu">
+    <button class="ctx-item" id="ctxMakeBorderless" type="button" data-i18n="contextMenu.makeBorderless">Make Borderless</button>
+    <button class="ctx-item hidden" id="ctxRestoreBorders" type="button" data-i18n="contextMenu.restoreBorders">Restore Borders</button>
+    <div class="ctx-divider"></div>
+    <div class="ctx-item-wrap" id="ctxCreateProfileWrap">
+      <button class="ctx-item" id="ctxCreateProfile" type="button" aria-haspopup="menu" aria-expanded="false">
+        <span data-i18n="contextMenu.createProfile">Create Profile</span>
+        <span class="ctx-chevron">›</span>
+      </button>
+      <div class="context-submenu hidden" id="ctxCreateProfileSubmenu" role="menu">
+        <button class="ctx-item" data-match-type="Process" type="button" data-i18n="contextMenu.byProcess">By Process Name</button>
+        <button class="ctx-item" data-match-type="Title" type="button" data-i18n="contextMenu.byTitle">By Window Title</button>
+        <button class="ctx-item" data-match-type="Regex" type="button" data-i18n="contextMenu.byRegex">By Title Regex...</button>
+      </div>
+    </div>
+    <div class="ctx-divider"></div>
+    <button class="ctx-item" id="ctxSetWindowTitle" type="button" data-i18n="contextMenu.setWindowTitle">Set Window Title</button>
+    <div class="ctx-divider"></div>
+    <button class="ctx-item" id="ctxHideProcess" type="button" data-i18n="contextMenu.hideProcess">Hide This Process</button>
+    <div class="ctx-divider hidden" id="ctxAdminDivider"></div>
+    <button class="ctx-item ctx-item-amber hidden" id="ctxRestartAsAdmin" type="button" data-i18n="contextMenu.restartAsAdmin">Restart as Administrator</button>
+  </div>
+
+  <!-- Floating Overflow Tools Menu -->
+  <div class="context-menu hidden" id="overflowToolsMenu" role="menu">
+    <button class="ctx-item" id="toolToggleCursorClip" type="button" data-i18n="toolsMenu.toggleCursorClip">Toggle Active Cursor Clip</button>
+    <button class="ctx-item" id="toolToggleTaskbar" type="button" data-i18n="toolsMenu.toggleTaskbar">Toggle Windows Taskbar</button>
+    <button class="ctx-item" id="toolToggleMouseCursor" type="button" data-i18n="toolsMenu.toggleMouseCursor">Toggle Mouse Cursor Visibility</button>
+    <div class="ctx-divider"></div>
+    <button class="ctx-item" id="toolExportAllProfiles" type="button" data-i18n="toolsMenu.exportAllProfiles">Export All Profiles (.json)</button>
+    <button class="ctx-item" id="toolResetHidden" type="button" data-i18n="toolsMenu.resetHidden">Restore All Hidden Processes</button>
+    <button class="ctx-item" id="toolOpenDataFolder" type="button" data-i18n="toolsMenu.openDataFolder">Open Data Folder</button>
+  </div>
+
+  <!-- Drag & Drop JSON Import Overlay -->
+  <div class="drop-overlay hidden" id="dropOverlay" aria-hidden="true">
+    <div class="drop-overlay-card">
+      <svg class="drop-overlay-icon" width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+        <polyline points="7 10 12 15 17 10"></polyline>
+        <line x1="12" y1="15" x2="12" y2="3"></line>
+      </svg>
+      <div class="drop-overlay-title" data-i18n="dropZone.title">Drop .json file to import profiles</div>
+      <div class="drop-overlay-sub" data-i18n="dropZone.subtitle">Supports single profiles and Borderless Gaming JSON bundles</div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div class="toast hidden" id="toastBanner" role="status" aria-live="polite"></div>
+
+  <!-- Dark Modal Overlay (Settings / Help / Prompt) -->
+  <div class="modal-backdrop hidden" id="modalBackdrop">
+    <div class="modal-dialog" id="modalDialog" role="dialog" aria-modal="true" aria-labelledby="modalTitle" tabindex="-1">
+      <div class="modal-header">
+        <h3 class="modal-title" id="modalTitle" data-i18n="common.modalDefault">Dialog</h3>
+        <button class="win-btn" id="modalCloseBtn" type="button" aria-label="Close" data-i18n-aria-label="common.close">
+          <svg width="11" height="11" viewBox="0 0 11 11"><path d="M2 2L9 9M9 2L2 9" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <script src="i18n.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
