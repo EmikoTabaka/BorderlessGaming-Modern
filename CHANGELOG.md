@@ -1,0 +1,28 @@
+# Changelog
+
+All notable changes in **Borderless Gaming Modern (.NET 8 `win-x64`)** compared to the original `andrewmd5/Borderless-Gaming` v9.6.0 codebase.
+
+## [v1.0.0] - 2026-12-03
+
+### Architecture, Platform & Packaging
+- **Fork identity, custom icon & GPLv2 about dialog:** Replaced legacy upstream icons and unused WinForms `.resx` resources (`MainWindow.resx`, `DesktopAreaSelector.resx`) with `BorderlessGamingModern.ico`, preserved upstream copyright headers (`Copyright (c) 2014-2018 Andrew Sampson; Modified in 2026 by EmikoTabaka`), and added an in-app *About & License* viewer in Help (`?`) with direct access to local `LICENSE` and `THIRD_PARTY_NOTICES.md` files.
+- **Native 64-bit `.NET 8` (`net8.0-windows`, `win-x64`):** Migrated `BorderlessGaming`, `BorderlessGaming.Logic`, and `BorderlessGaming.Tests` to `.NET 8`, enabled deterministic tag-driven SDK versioning, and removed `.NET Framework 4.8`, `packages.config`, `VolumeMixer.cs`, `x86` configurations, and unused WinForms helpers.
+- **Side-by-side isolation from legacy v9.6.0:** Dedicated `%LocalAppData%\BorderlessGamingModern\` storage root, isolated mutex (`Local\BorderlessGaming_Modern_SingleInstance_v1`), independent registry `Run` key / Task Scheduler task (`BorderlessGamingModern`), and `schemaVersion: 1` `config.json` persistence with legacy migration.
+- **Clean-room GPLv2 `ScreenRegionSelectorForm`:** Replaced the legacy screen-selection overlay with a double-buffered virtual-desktop selector locked to `AutoScaleMode.None` for mixed-DPI multi-monitor accuracy, removing third-party CodeProject code completely.
+- **Native `System.Text.Json` configuration & crash logs:** Migrated `config.bin` and crash reports to UTF-8 JSON (`config.json` and `Logs/*.json`), removed external binary-serialization packages, disabled `EnableUnsafeBinaryFormatterSerialization`, and added bounded rolling diagnostic logging (`Logs\modern.log`).
+- **Embedded WebView2 UI & tray suspension:** Served UI assets over virtual host mappings (`https://app.borderless/` and `https://icons.borderless.local/`) with `CoreWebView2HostResourceAccessKind.DenyCors`, suspended the renderer in the system tray via `TrySuspendAsync` with state replay on resume, and enforced `MinimumSize` (`880x560`) in `WM_GETMINMAXINFO`.
+- **Self-contained ReadyToRun packaging:** Configured `<SatelliteResourceLanguages>en</SatelliteResourceLanguages>`, deduplicated `WebView2Loader.dll` in `publish-x64.ps1`, stripped `.pdb` files, and separated standard vs. elevated/portable `WebView2` user data folders.
+
+### Windowing, UIPI, DPI & Audio Engine
+- **Event-driven `SetWinEventHook` monitoring:** Replaced polling timers with native hooks (`EVENT_OBJECT_CREATE`, `EVENT_OBJECT_SHOW`, `EVENT_OBJECT_NAMECHANGE`, `EVENT_SYSTEM_FOREGROUND`, `EVENT_OBJECT_DESTROY`), offloaded enrichment off the UI thread, fixed `TaskUtilities.StartTaskAndWait` sync-over-async deadlocks, and disposed `Process` / `WindowsIdentity` handles.
+- **Cloaked-window filtering & secondary taskbar handling:** Filtered DWM cloaked (`DWMWA_CLOAKED`), `WS_EX_TOOLWINDOW`, and Windows shell background hosts (`HiddenProcess.AlwaysHiddenProcesses`), and extended taskbar hide/restore logic to secondary taskbars (`Shell_SecondaryTrayWnd`).
+- **DWM Independent Flip & mixed-DPI relocation:** Stripped extended frame styles (`WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE`), cleared `WS_MAXIMIZE`/`WS_MINIMIZE` before `SetWindowPos`, preserved custom `OffsetL/T/R/B` margins, and added two-stage cross-DPI relocation with fail-safe taskbar/cursor restoration.
+- **UIPI cross-elevation resilience:** Switched title lookups to UIPI-safe `GetWindowText`, whitelisted single-instance activation across elevation boundaries via `ChangeWindowMessageFilterEx`, detected Administrator-protected windows (`ERROR_ACCESS_DENIED`), and hardened `--restart` UAC handoff.
+- **Win32 gaming services:** Added serialized `CursorClipService` confinement, `ProcessPriorityService` with PID-reuse start-time checks, dedicated-thread `DisplaySleepService` (`SetThreadExecutionState`), and MTA-isolated WASAPI per-process audio muting with endpoint-switch tracking and exit fail-safes.
+
+### UI/UX, Localization, Profiles, Scanners & Testing
+- **Running Windows vs. Offline Library UX:** Separated live desktop windows (with `.exe` chips, inline `+ Profile` actions, and `requiresAdmin` UAC warnings) from the offline multi-launcher scanner modal (Steam, Epic Games, GOG Galaxy, Xbox / PC Game Pass).
+- **Per-game profile editor & JSON sharing:** Added `Window Matching & Margins` (`Process`, `Title`, `Regex`, pixel offsets), drag-and-drop JSON import/export with conflict resolution (`Overwrite`, `KeepBoth`, `Skip`), and a compact profile action bar with two-step delete confirmation.
+- **12-language `i18n` & OS culture auto-detection (`Languages/`):** Added `EN`, `PL`, `DE`, `ES`, `FR`, `IT`, `JA`, `KO`, `RU`, `SL`, `ZH-CN`, `ZH-TW` JSON dictionaries with `Intl.PluralRules` pluralization, OS culture mapping, and drop-in user overrides.
+- **Global hotkey recorder & GitHub updater:** Added interactive keybind recording (`AltGraph`, `F13`-`F24`, Numpad operators) with Win32 `1409` conflict reporting, plus a 24 h throttled GitHub Releases update checker.
+- **Automated `xUnit` suite, third-party notices & CI:** Added 103 unit and regression tests covering serialization, localization parity, security boundaries, scanners, hotkeys, concurrency, and Win32/WASAPI lifecycles, alongside `THIRD_PARTY_NOTICES.md`, `SECURITY.md`, `.editorconfig`, and GitHub Actions CI/Release workflows with optional VirusTotal submission.

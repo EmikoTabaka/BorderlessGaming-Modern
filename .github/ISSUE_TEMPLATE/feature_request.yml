@@ -1,0 +1,26 @@
+name: Feature Request
+description: Suggest an improvement or new capability for Borderless Gaming Modern
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Summary
+      description: Describe the feature or improvement you would like to see.
+    validations:
+      required: true
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Use Case / Motivation
+      description: Why is this helpful for multi-monitor, DPI, launcher, or gaming workflows?
+    validations:
+      required: false
+  - type: textarea
+    id: details
+    attributes:
+      label: Additional Context
+      description: Optional mockups, Win32 behavior notes, or examples.
+    validations:
+      required: false

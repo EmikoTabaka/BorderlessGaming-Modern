@@ -1,40 +1,44 @@
-# How to contribute
+# Contributing to Borderless Gaming Modern
 
-We like to encourage you to contribute to the repository.
-This should be as easy as possible for you but there are a few things to consider when contributing.
-The following guidelines for contribution should be followed if you want to submit a pull request.
+Thank you for helping improve **Borderless Gaming Modern (.NET 8 `win-x64`)**!
 
-## How to prepare
+## Prerequisites
 
-* You need a [GitHub account](https://github.com/signup/free)
-* Submit an [issue ticket](https://github.com/Codeusa/Borderless-Gaming/issues) for your issue if the is no one yet.
-	* Describe the issue and include steps to reproduce if it's a bug.
-	* Ensure to mention the earliest version that you know is affected.
-* If you are able and want to fix this, fork the repository on GitHub
+- **Windows 10 / 11 (x64)**
+- **.NET 8 SDK (`win-x64`)**
+- **Microsoft Edge WebView2 Runtime** (pre-installed on Windows 10/11)
+- **Node.js 20+** (optional, for `node --check` JS syntax verification)
 
-## Make Changes
+## Local Build, Test & Packaging
 
-* In your forked repository, create a topic branch for your upcoming patch. (e.g. `better favorites detection` or `failed-to-edit-window-fix`)
-	* Usually this is based on the master branch.
-	* Create a branch based on master; `git branch
-	fix/master/my_contribution master` then checkout the new branch with `git
-	checkout fix/master/my_contribution`.  Please avoid working directly on the `master` branch.
-* Make sure you stick to the coding style that is used already.
-* Make commits of logical units and describe them properly.
-* Syntax:
-    * Two spaces, no tabs.
-    * No trailing whitespace. Blank lines should not have any space.
-    * a = b and not a=b.
-    * Follow the conventions you see used in the source already.
+```powershell
+# Restore & build solution
+dotnet restore .\BorderlessGaming.sln
+dotnet build .\BorderlessGaming\BorderlessGaming.csproj -c Release -r win-x64
 
-## Submit Changes
+# Run xUnit test suite
+dotnet test .\BorderlessGaming.Tests\BorderlessGaming.Tests.csproj -c Release -m:1 --verbosity normal
 
-* Push your changes to a topic branch in your fork of the repository.
-* Open a pull request to the original repository and choose the right original branch you want to patch.
-* If not done in commit messages (which you really should do) please reference and update your issue with the code changes. But _please do not close the issue yourself_.
-* Even if you have write access to the repository, do not directly push or merge pull-requests. Let another team member review your pull request and approve.
+# Verify WebView2 JavaScript syntax
+node --check .\BorderlessGaming\UI\i18n.js
+node --check .\BorderlessGaming\UI\app.js
 
-# Additional Resources
+# Build self-contained release folder + zip (dist/)
+.\publish-x64.ps1
+```
 
-* [General GitHub documentation](http://help.github.com/)
-* [GitHub pull request documentation](http://help.github.com/send-pull-requests/)
+## Localization (`Languages/`) Guidelines
+
+- All 12 built-in language packs live inside the unified top-level `Languages/` directory (`en.json`, `pl.json`, `de.json`, `es.json`, `fr.json`, `it.json`, `ja.json`, `ko.json`, `ru.json`, `sl.json`, `zh-cn.json`, `zh-tw.json`), along with [Languages/readme-how-to-translate.md](Languages/readme-how-to-translate.md).
+- Keep all built-in dictionaries strictly **1:1 key-matched** and placeholder-matched against `en.json` — `LocalizationParityTests` enforces `_meta` fields, key/placeholder parity across all 12 packs, empty-value rejection, and codebase-wide key usage across `index.html`, `app.js`, and C# backend resources (zero missing or dead keys).
+- **Never** add comments (`//` or `/* */`) inside `.json` files.
+
+## Licensing, Notices & Security
+
+This repository is licensed under the **GNU General Public License, Version 2 (GPLv2)** (see [LICENSE](LICENSE)).
+
+- Preserve all upstream copyright and license headers untouched.
+- Mark any newly modified upstream file with a prominent GPLv2 Section 2(a) modification comment below existing upstream headers.
+- Include the GPLv2 copyright header in newly created non-JSON source files.
+- Review [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) when adding or updating NuGet dependencies (GPLv2-only compatibility required).
+- For vulnerability reports, follow [SECURITY.md](SECURITY.md) instead of opening a public issue.

@@ -1,0 +1,79 @@
+name: Bug Report
+description: Report an issue with Borderless Gaming Modern (.NET 8 x64)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue. Please provide details below so we can reproduce it cleanly.
+  - type: textarea
+    id: description
+    attributes:
+      label: Problem Description
+      description: A clear and concise description of what went wrong.
+      placeholder: What happened vs. what did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: Exact steps to reproduce the behavior.
+      placeholder: |
+        1. Launch game in Windowed mode
+        2. Add profile with ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: game-launcher
+    attributes:
+      label: Game & Launcher
+      description: Which game or application is affected, and how was it launched?
+      placeholder: "e.g., Cyberpunk 2077 (Steam / Epic / GOG / Xbox / Standalone)"
+    validations:
+      required: false
+  - type: input
+    id: windows-version
+    attributes:
+      label: Windows Version & Build
+      placeholder: "e.g., Windows 11 24H2 (x64)"
+    validations:
+      required: true
+  - type: input
+    id: displays-dpi
+    attributes:
+      label: Monitor Layout & DPI Scaling
+      description: Number of monitors, resolutions, and Windows DPI scaling percentages.
+      placeholder: "e.g., Primary 2560x1440 @ 125%, Secondary 1920x1080 @ 100%"
+  - type: dropdown
+    id: admin-uipi
+    attributes:
+      label: Elevation / UIPI Status
+      description: Does the game run as Administrator, and was Borderless Gaming elevated?
+      options:
+        - Neither runs as Administrator
+        - Game runs as Administrator; Borderless Gaming non-elevated (UIPI warning shown)
+        - Borderless Gaming running as Administrator
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: App Version
+      placeholder: "e.g., v1.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: install-mode
+    attributes:
+      label: Installation Mode
+      description: How are configuration and WebView2 data stored?
+      options:
+        - "Standard (%LocalAppData%\\BorderlessGamingModern)"
+        - "Portable (portable.flag or --portable)"
+        - Not sure
+    validations:
+      required: true

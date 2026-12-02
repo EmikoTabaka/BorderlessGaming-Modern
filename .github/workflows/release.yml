@@ -1,0 +1,141 @@
+name: Release (win-x64)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Semantic version (e.g. 1.0.0)'
+        required: false
+        default: '1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  publish-release:
+    name: Publish Self-Contained win-x64
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Check UI JavaScript syntax
+        shell: pwsh
+        run: |
+          node --check BorderlessGaming/UI/i18n.js
+          node --check BorderlessGaming/UI/app.js
+
+      - name: Resolve release version
+        shell: pwsh
+        run: |
+          $version = "1.0.0"
+          $ref = "${{ github.ref }}"
+          $refName = "${{ github.ref_name }}"
+          if ($ref -like "refs/tags/*") {
+            if ($refName -match '^v(\d+\.\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$') {
+              $version = $Matches[1]
+            } else {
+              throw "Tag '$refName' must follow semantic versioning 'vX.Y.Z'."
+            }
+          } elseif (-not [string]::IsNullOrWhiteSpace("${{ inputs.version }}")) {
+            $rawInput = "${{ inputs.version }}".Trim()
+            if ($rawInput.StartsWith("v", [System.StringComparison]::OrdinalIgnoreCase)) {
+              $rawInput = $rawInput.Substring(1).Trim()
+            }
+            if ($rawInput -notmatch '^\d+\.\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$') {
+              throw "Input version '$rawInput' must follow semantic versioning 'X.Y.Z'."
+            }
+            $version = $rawInput
+          }
+          Write-Host "Resolved release version: $version"
+          Add-Content -Path $env:GITHUB_ENV -Value "RELEASE_VERSION=$version"
+
+      - name: Run tests & build self-contained release zip
+        shell: pwsh
+        run: |
+          & .\publish-x64.ps1 -Version $env:RELEASE_VERSION
+
+      - name: Generate SHA-256 checksum
+        shell: pwsh
+        run: |
+          $zipFile = 'dist\BorderlessGaming-win-x64.zip'
+          $hash = (Get-FileHash -Path $zipFile -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash *BorderlessGaming-win-x64.zip" | Out-File -FilePath 'dist\BorderlessGaming-win-x64.zip.sha256' -Encoding ascii -NoNewline
+          Add-Content -Path $env:GITHUB_ENV -Value "ZIP_SHA256=$hash"
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: BorderlessGaming-win-x64
+          path: |
+            dist/BorderlessGaming-win-x64.zip
+            dist/BorderlessGaming-win-x64.zip.sha256
+
+      - name: Upload archive to VirusTotal (optional)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+        run: |
+          $hash = $env:ZIP_SHA256
+          $vtLine = "- **VirusTotal Verification:** https://www.virustotal.com/gui/home/search (search SHA-256 ``$hash`` after upload)"
+          if (-not [string]::IsNullOrWhiteSpace($env:VT_API_KEY)) {
+            $zipFile = Get-Item 'dist\BorderlessGaming-win-x64.zip'
+            $headers = @{ 'x-apikey' = $env:VT_API_KEY }
+            try {
+              if ($zipFile.Length -gt 32MB) {
+                $urlResp = Invoke-RestMethod -Method Get -Uri 'https://www.virustotal.com/api/v3/files/upload_url' -Headers $headers -TimeoutSec 30
+                $uploadUri = $urlResp.data
+              } else {
+                $uploadUri = 'https://www.virustotal.com/api/v3/files'
+              }
+              if ([string]::IsNullOrWhiteSpace($uploadUri)) {
+                throw "VirusTotal upload URL was empty."
+              }
+              $uploadResp = Invoke-RestMethod -Method Post -Uri $uploadUri -Headers $headers -Form @{ file = $zipFile } -TimeoutSec 300
+              Write-Host "Submitted archive to VirusTotal (analysis id: $($uploadResp.data.id))"
+              $vtLine = "- **VirusTotal Scan:** https://www.virustotal.com/gui/file/$hash"
+            } catch {
+              Write-Warning "VirusTotal upload failed; falling back to SHA-256 search link: $($_.Exception.Message)"
+            }
+          } else {
+            Write-Host "VT_API_KEY secret not set; linking VirusTotal search page instead of unsubmitted file URL."
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "VT_RELEASE_LINE=$vtLine"
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body: |
+            ## Checksums & Security Verification (`win-x64`)
+
+            - **Archive:** `BorderlessGaming-win-x64.zip`
+            - **SHA-256:** `${{ env.ZIP_SHA256 }}`
+            ${{ env.VT_RELEASE_LINE }}
+
+            Verify locally in PowerShell before extracting:
+
+            ```powershell
+            (Get-FileHash .\BorderlessGaming-win-x64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+            ```
+
+            > **Windows SmartScreen Notice:** Release binaries are unsigned community open-source builds (`GNU GPLv2`). Windows Defender SmartScreen may display an *"Unknown publisher"* prompt on first launch — verify the SHA-256 hash above and check VirusTotal before clicking **More info → Run anyway**.
+          files: |
+            dist/BorderlessGaming-win-x64.zip
+            dist/BorderlessGaming-win-x64.zip.sha256
